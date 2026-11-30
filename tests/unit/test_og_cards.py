@@ -145,6 +145,26 @@ class TestWriteOgCards:
         assert (og_dir / "attribution.png").read_bytes() == PNG_MAGIC + b"foreign png"
         assert (og_dir / "foreign-art.svg").read_text() == '<svg xmlns="#"/>'
 
+    def test_a_card_left_in_the_other_format_is_removed(self, og_dir: Path) -> None:
+        """A build without Pillow renders SVG and repoints og:image at it; the
+        PNGs it leaves behind (or the reverse) are stale, and used to survive
+        every later build because cleanup only knew the active format."""
+        og_dir.mkdir(parents=True)
+        other = "svg" if og.card_extension() == "png" else "png"
+        (og_dir / f"lsd.{other}").write_text('<svg xmlns="#"/>')
+        (og_dir / f"2c-b.{other}").write_text('<svg xmlns="#"/>')
+
+        og.write_og_cards(_three_substances(), og_dir)
+
+        assert not (og_dir / f"lsd.{other}").exists()
+        assert not (og_dir / f"2c-b.{other}").exists()
+        assert (og_dir / f"lsd.{og.card_extension()}").is_file()
+
+        # The flag-off path promises the directory holds no card assets.
+        (og_dir / f"lsd.{other}").write_text('<svg xmlns="#"/>')
+        og.clear_og_cards(_three_substances(), og_dir)
+        assert list(og_dir.iterdir()) == []
+
     def test_committed_cards_match_pinned_pillow_render(self) -> None:
         """Two-layer guard for the committed site/og/*.png blobs.
 

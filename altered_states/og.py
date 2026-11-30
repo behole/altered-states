@@ -237,16 +237,22 @@ def _render_card_svg(substance: dict[str, Any]) -> bytes:
 # the pre-card placeholder cannot survive a rebuild (see the retiring commit
 # and the CHANGELOG note documenting the format choice).
 _PLACEHOLDER_NAMES = frozenset({"placeholder.png", "placeholder.svg"})
+_CARD_EXTENSIONS = ("png", "svg")
 
 
 def known_card_names(substances: list[dict[str, Any]]) -> frozenset[str]:
-    """Card filenames this build owns: one per slug plus the retired placeholder.
+    """Card filenames this build owns: both formats per slug, plus the retired placeholder.
+
+    One build renders in a single format, chosen by whether Pillow imports, so
+    ``site/og/`` can be left holding the other format's cards by a build in a
+    different environment. Those are stale too — with the flag off the og
+    directory is promised to hold no card assets at all.
 
     Cleanup is scoped to exactly these names — an unrelated PNG/SVG dropped
     into ``site/og/`` (attribution art, a foreign export) is never touched.
     """
-    extra = {card_filename(str(s["id"])) for s in substances}
-    return frozenset(extra | _PLACEHOLDER_NAMES)
+    owned = {f"{s['id']}.{extension}" for s in substances for extension in _CARD_EXTENSIONS}
+    return frozenset(owned | _PLACEHOLDER_NAMES)
 
 
 def _cleanup_cards(og_dir: Path, known: frozenset[str]) -> int:

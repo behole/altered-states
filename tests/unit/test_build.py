@@ -128,6 +128,18 @@ class TestPersonaState:
         journals["mdma"] = [{"cycle": 1, "emotional_state": "warm"}, {"cycle": 2, "emotional_state": "intimate"}]
         assert build.get_persona_state(journals)["mdma"]["currentState"] == "intimate"
 
+    def test_a_failed_cycle_does_not_erase_the_personas_state(self) -> None:
+        """A failed cycle appends an entry that carries no state. Every persona
+        used to read 'unknown' after one bad run."""
+        journals: dict[str, list[dict[str, Any]]] = {persona["id"]: [] for persona in build.PERSONAS}
+        journals["mdma"] = [{"cycle": 2, "emotional_state": "intimate"}, {"cycle": 2, "error": "401"}]
+        assert build.get_persona_state(journals)["mdma"] == {"currentState": "intimate", "cycleCount": 1}
+
+    def test_a_persona_with_only_failed_cycles_is_unknown_with_zero_cycles(self) -> None:
+        journals: dict[str, list[dict[str, Any]]] = {persona["id"]: [] for persona in build.PERSONAS}
+        journals["mdma"] = [{"cycle": 1, "error": "401"}]
+        assert build.get_persona_state(journals)["mdma"] == {"currentState": "unknown", "cycleCount": 0}
+
     def test_count_cycles_aggregates_across_personas(self) -> None:
         journals = {"a": [{"cycle": 1}, {"cycle": 2}], "b": [{"cycle": 1}]}
         assert build.count_cycles(journals) == 3
@@ -162,15 +174,38 @@ class TestLoadDirectories:
         monkeypatch.setattr(build, "EXPERIMENTS_DIR", str(tmp_path / "missing"))
         assert build.load_experiments() == []
 
-    def test_load_experiments_sorts_newest_first(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        for name in ("2026-01-01-a.md", "2026-02-01-b.md"):
-            (tmp_path / name).write_text(
-                '# T\n> "q"\n> Run: now\n\n## 🍄 Psilocybin — *The Teacher*\n**Intensity:** MEDIUM\n\nbody\n'
-            )
+    def test_load_experiments_sorts_newest_first_by_filename_stamp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Distinct first substances, so the assertion is about order and the
+        # two files cannot stand in for each other.
+        (tmp_path / "write-a-letter-20260101-0000.md").write_text(
+            _experiment_md("now", "🍄", "Psilocybin", "The Teacher")
+        )
+        (tmp_path / "say-hello-20260616-2100.md").write_text(_experiment_md("now", "⚡", "LSD", "The Technician"))
         monkeypatch.setattr(build, "EXPERIMENTS_DIR", str(tmp_path))
         experiments = build.load_experiments()
-        assert len(experiments) == 2
-        assert experiments[0]["substances"][0]["name"] == "Psilocybin"
+        assert [experiment["substances"][0]["name"] for experiment in experiments] == ["LSD", "Psilocybin"]
+
+    def test_the_header_run_time_outranks_the_filename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Files are named by prompt slug first, so alphabetical order is not
+        chronological: an April prompt re-run in June must come first."""
+        (tmp_path / "aaa-20260101-0000.md").write_text(
+            _experiment_md("2026-06-16 21:01 | Model: m", "🍄", "Psilocybin", "The Teacher")
+        )
+        (tmp_path / "zzz-20261231-2359.md").write_text(
+            _experiment_md("2026-01-01 00:00 | Model: m", "⚡", "LSD", "The Technician")
+        )
+        (tmp_path / "mmm-20260303-0303.md").write_text(_experiment_md("no date here", "💛", "MDMA", "The Connector"))
+        monkeypatch.setattr(build, "EXPERIMENTS_DIR", str(tmp_path))
+        assert [e["substances"][0]["name"] for e in build.load_experiments()] == ["Psilocybin", "MDMA", "LSD"]
+
+    def test_the_committed_gallery_opens_on_the_newest_run(self) -> None:
+        experiments = build.load_experiments()
+        assert len(experiments) >= 6
+        stamps = [build.experiment_run_time(e, "") for e in experiments]
+        assert stamps == sorted(stamps, reverse=True), [e["run_info"] for e in experiments]
+        assert experiments[0]["run_info"].startswith("2026-06-16")
 
     def test_unparseable_experiment_is_skipped_without_raising(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -194,6 +229,8 @@ class TestLoadDirectories:
         exp.mkdir()
         (exp / "metadata.json").write_text(json.dumps({"title": "Describe", "prompt": "p", "date": "2026-01-01"}))
         (exp / "tracks.json").write_text(json.dumps({"tracks": [{"persona_id": "lsd", "audio_file": "lsd.mp3"}]}))
+        (exp / "audio").mkdir()
+        (exp / "audio" / "lsd.mp3").write_bytes(b"ID3\x04\x00")
         monkeypatch.setattr(build, "MUSIC_DIR", str(tmp_path))
 
         music = build.load_music()
@@ -225,6 +262,11 @@ class TestLoadDirectories:
         assert build.load_journals()["lsd"] == []
 
 
+def _experiment_md(run_line: str, emoji: str, name: str, character: str) -> str:
+    """One same-prompt experiment file in the format build.py parses."""
+    return f'# T\n> "q"\n> Run: {run_line}\n\n## {emoji} {name} — *{character}*\n**Intensity:** MEDIUM\n\nbody\n'
+
+
 def _raiser_for(filename: str) -> Any:
     def parse(path: str) -> dict[str, Any]:
         if path.endswith(filename):
@@ -252,7 +294,7 @@ class TestBuiltArtifactsAreMarkerFree:
         # site dir at import time: without this patch build() writes/clears
         # the COMMITTED site/og/*.png blobs (shared with other xdist workers).
         monkeypatch.setattr(build, "OG_DIR", str(tmp_path / "site" / "og"))
-        monkeypatch.setattr(build, "sync_music_audio", lambda: None)  # no binary copies in tests
+        monkeypatch.setattr(build, "sync_music_audio", lambda music, required=False: None)  # no binary copies in tests
         build.build()
         built_pages = [tmp_path / "index.html"] + [p for p in Path(tmp_path / "site").rglob("index.html") if p.name]
         assert built_pages, "the build produced no artifacts"

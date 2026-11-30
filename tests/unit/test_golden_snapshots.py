@@ -201,7 +201,14 @@ class TestPersonasPayload:
             assert isinstance(recorded["cycleCount"], int) and isinstance(actual["cycleCount"], int)
             assert recorded["chatPrompt"] == actual["chatPrompt"]
 
-    def test_seeded_chatprompt_rename_fails_with_named_diff(self, golden_inputs: dict[str, Path]) -> None:
+    def test_seeded_chatprompt_rename_fails_with_named_diff(
+        self, golden_inputs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A guard compares; it must never write. Under UPDATE_GOLDEN_SNAPSHOTS=1
+        # (how this whole module is invoked to re-snapshot) _assert_golden
+        # writes instead of raising, which used to let this seeded payload
+        # overwrite the snapshot that had just been regenerated.
+        monkeypatch.delenv(UPDATE_ENV, raising=False)
         payload = copy.deepcopy(_personas_payload())
         for persona in payload:
             persona["chat_prompt"] = persona.pop("chatPrompt")
@@ -215,6 +222,7 @@ class TestPersonasPayload:
         self, golden_inputs: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Input drift without re-snapshotting = loud failure naming the input."""
+        monkeypatch.delenv(UPDATE_ENV, raising=False)  # compare only: see the seeded-rename guard above
         mutated = tmp_path / "journals"
         mutated.mkdir()
         journal = json.loads((JOURNALS_DIR / "psilocybin_journal.json").read_text())
@@ -227,6 +235,27 @@ class TestPersonasPayload:
         message = str(excinfo.value)
         assert "without re-snapshotting" in message
         assert "'journals'" in message
+
+    def test_re_snapshoting_cannot_be_spoiled_by_the_mutation_guards(
+        self, golden_inputs: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The documented procedure re-snapshots the whole module with
+        UPDATE_GOLDEN_SNAPSHOTS=1 set. Played back in order — the real
+        regeneration, then this class's two guards — the file must end up
+        holding what the fixtures derive. It used to end up holding the
+        guards' seeded mutation, with a hash no real fixture directory has."""
+        monkeypatch.setattr("tests.unit.test_golden_snapshots.SNAPSHOTS_DIR", tmp_path)
+        monkeypatch.setenv(UPDATE_ENV, "1")
+
+        _assert_golden("personas_payload", _personas_payload(), {"journals": golden_inputs["journals"]})
+        regenerated = (tmp_path / "personas_payload.json").read_text()
+        assert json.loads(regenerated)["inputs"] == {"journals": _dir_digest(JOURNALS_DIR)[0]}
+
+        guards = TestPersonasPayload()
+        guards.test_seeded_chatprompt_rename_fails_with_named_diff(golden_inputs, monkeypatch)
+        guards.test_changed_fixture_inputs_fail_loudly(golden_inputs, tmp_path, monkeypatch)
+
+        assert (tmp_path / "personas_payload.json").read_text() == regenerated
 
     def test_update_env_overwrites_existing_snapshot(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """UPDATE_GOLDEN_SNAPSHOTS=1 rewrites an existing snapshot file.

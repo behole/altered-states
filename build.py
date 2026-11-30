@@ -321,12 +321,15 @@ def get_persona_state(journals: dict[str, list[dict[str, Any]]]) -> dict[str, di
         sid = persona["id"]
         entries = journals.get(sid, [])
         if entries:
-            last = entries[-1]
             # Count unique cycle numbers from successful (non-error) entries.
             # Error retries inflate the raw entry count, making the persona
             # cards misleading (e.g. 3,157 entries but only 44 real cycles).
             successful = [e for e in entries if not e.get("error")]
             cycle_numbers = {e.get("cycle") for e in successful if e.get("cycle") is not None}
+            # The state is whatever the last real cycle left behind. A failed
+            # cycle appends an entry carrying no state, and reading the raw
+            # last one showed "unknown" for every persona after one bad run.
+            last = successful[-1] if successful else entries[-1]
             states[sid] = {
                 "currentState": last.get("emotional_state", "unknown"),
                 "cycleCount": len(cycle_numbers) if cycle_numbers else len(successful),
@@ -412,11 +415,32 @@ def parse_experiment_md(filepath: str) -> dict[str, Any]:
     }
 
 
+RUN_STAMP_IN_HEADER = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}")
+RUN_STAMP_IN_NAME = re.compile(r"-(\d{8})-(\d{4})\.md$")
+
+
+def experiment_run_time(exp: dict[str, Any], fname: str) -> str:
+    """A sortable ``YYYYMMDDHHMM`` key for when an experiment ran.
+
+    The header's ``> Run:`` line is the record of the run; the filename's
+    ``-YYYYMMDD-HHMM`` suffix stands in when the header carries no timestamp.
+    Sorting on the bare filename orders by prompt slug instead, which put one
+    of the oldest runs in the gallery's default tab.
+    """
+    match = RUN_STAMP_IN_HEADER.search(exp.get("run_info", ""))
+    if match:
+        return re.sub(r"\D", "", match.group(0))
+    match = RUN_STAMP_IN_NAME.search(fname)
+    if match:
+        return match.group(1) + match.group(2)
+    return ""
+
+
 def load_experiments() -> list[dict[str, Any]]:
-    """Load all experiment markdown files."""
-    experiments: list[dict[str, Any]] = []
+    """Load all experiment markdown files, newest run first."""
+    experiments: list[tuple[str, str, dict[str, Any]]] = []
     if not os.path.exists(EXPERIMENTS_DIR):
-        return experiments
+        return []
 
     files = sorted(f for f in os.listdir(EXPERIMENTS_DIR) if f.endswith(".md"))
 
@@ -424,14 +448,15 @@ def load_experiments() -> list[dict[str, Any]]:
         filepath = os.path.join(EXPERIMENTS_DIR, fname)
         try:
             exp = parse_experiment_md(filepath)
-            if exp["substances"]:
-                experiments.append(exp)
         except Exception as e:
             log_event("build.parse_failed", level="WARN", file=fname, error=str(e))
+            continue
+        if exp["substances"]:
+            experiments.append((experiment_run_time(exp, fname), fname, exp))
 
-    # Sort newest first
-    experiments.reverse()
-    return experiments
+    # The filename breaks ties, so the order is total and the build stable.
+    experiments.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [exp for _stamp, _fname, exp in experiments]
 
 
 def load_music() -> list[dict[str, Any]]:
@@ -455,11 +480,21 @@ def load_music() -> list[dict[str, Any]]:
 
         tracks: list[dict[str, Any]] = tracks_data.get("tracks", [])
 
-        # Build audio_url for each track
+        # A play button is advertised only for audio that exists in the
+        # experiment's audio/ dir: a declared audio_file whose file is gone
+        # would otherwise ship a player that can only fail in the browser.
         for t in tracks:
-            if t.get("audio_file"):
-                t["audio_url"] = f"music/{entry}/{t['audio_file']}"
+            audio_file = t.get("audio_file")
+            if audio_file and os.path.isfile(os.path.join(exp_dir, "audio", audio_file)):
+                t["audio_url"] = f"music/{entry}/{audio_file}"
             else:
+                if audio_file:
+                    log_event(
+                        "build.music_audio_missing",
+                        level="WARN",
+                        experiment=entry,
+                        audio_file=audio_file,
+                    )
                 t["audio_url"] = None
             # Default platform if not set
             if not t.get("platform"):
@@ -508,24 +543,77 @@ def journal_entry_to_dict(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def sync_music_audio() -> None:
-    """Copy audio files from experiments/music/ into site/music/."""
+MUSIC_FLAG = "site.music_section"
+
+
+def _audio_is_materialised(track: dict[str, Any]) -> bool:
+    """True when the site tree holds a non-empty file for an advertised track."""
+    audio_url = track.get("audio_url")
+    if not audio_url:
+        return True
+    path = os.path.join(SITE_DIR, audio_url)
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def sync_music_audio(music: list[dict[str, Any]], *, required: bool = True) -> None:
+    """Copy audio files from experiments/music/ into site/music/.
+
+    With ``required`` (the music section is on) the copy is verified: a track
+    the page advertises but the site tree cannot serve raises, naming every
+    such file, instead of publishing a page of dead players. The deploy is
+    built from the git commit, so these copies must be tracked — an ignored
+    MP3 never reaches production and the Pages fallback answers its URL with
+    the index page as ``200 text/html``.
+    """
     site_music = os.path.join(BASE, "site", "music")
-    if not os.path.exists(MUSIC_DIR):
+    if os.path.isdir(MUSIC_DIR):
+        for entry in sorted(os.listdir(MUSIC_DIR)):
+            exp_dir = os.path.join(MUSIC_DIR, entry)
+            audio_dir = os.path.join(exp_dir, "audio")
+            if not os.path.isdir(audio_dir):
+                continue
+            dest_dir = os.path.join(site_music, entry)
+            os.makedirs(dest_dir, exist_ok=True)
+            for fname in os.listdir(audio_dir):
+                if fname.endswith(".mp3"):
+                    src = os.path.join(audio_dir, fname)
+                    dst = os.path.join(dest_dir, fname)
+                    if not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst):
+                        shutil.copy2(src, dst)
+
+    if not required:
         return
-    for entry in sorted(os.listdir(MUSIC_DIR)):
-        exp_dir = os.path.join(MUSIC_DIR, entry)
-        audio_dir = os.path.join(exp_dir, "audio")
-        if not os.path.isdir(audio_dir):
-            continue
-        dest_dir = os.path.join(site_music, entry)
-        os.makedirs(dest_dir, exist_ok=True)
-        for fname in os.listdir(audio_dir):
-            if fname.endswith(".mp3"):
-                src = os.path.join(audio_dir, fname)
-                dst = os.path.join(dest_dir, fname)
-                if not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst):
-                    shutil.copy2(src, dst)
+    unserved = sorted(
+        os.path.join("site", track["audio_url"])
+        for experiment in music
+        for track in experiment.get("tracks", [])
+        if not _audio_is_materialised(track)
+    )
+    if unserved:
+        raise RuntimeError("the page advertises audio the site tree cannot serve: " + ", ".join(unserved))
+
+
+def json_for_script(payload: Any, *, sort_keys: bool = False) -> str:
+    """Serialise ``payload`` for embedding inside a ``<script>`` element.
+
+    The payloads carry model-generated text (journal entries, same-prompt
+    responses, lyrics). An unescaped ``</script>`` in any of them ends the
+    element early and takes every interactive feature on the page down with
+    it, so the characters that can do that — and the ones an HTML parser or a
+    JavaScript literal would read specially — are emitted as JSON escapes
+    instead. The result is still valid JSON/JavaScript and decodes to exactly
+    the original text.
+    """
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=sort_keys)
+    # Neither <, >, & nor U+2028/U+2029 can occur in JSON's structural syntax,
+    # so replacing them everywhere only ever touches string contents.
+    return (
+        text.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 # Marker present in every generated per-substance page. Used to recognize
@@ -674,7 +762,7 @@ def render_substance_page(substance: dict[str, Any], template_html: str) -> str:
     no wall-clock values are baked in. Returns HTML for site/<slug>/index.html.
     """
     slug = str(substance["id"])
-    payload = json.dumps(substance, ensure_ascii=False, sort_keys=True)
+    payload = json_for_script(substance, sort_keys=True)
     meta_text = re.split(r"(?<=[.!?])\s", str(substance["description"]).strip(), maxsplit=1)[0].strip()
     if not meta_text.endswith((".", "!", "?")):
         meta_text += "."
@@ -691,7 +779,7 @@ def render_substance_page(substance: dict[str, Any], template_html: str) -> str:
         "__SUBSTANCE_OG_DESCRIPTION__": html.escape(str(substance["description"]), quote=True),
         "__SUBSTANCE_TAGS__": "".join(f'<span class="tag">{html.escape(str(tag))}</span>' for tag in substance["tags"]),
         "__SUBSTANCE_VERSION__": html.escape(str(substance["version"])),
-        "__SUBSTANCE_JSON__": payload.replace("<", "\\u003c").replace(">", "\\u003e"),
+        "__SUBSTANCE_JSON__": payload,
     }
     page = template_html
     for placeholder, value in replacements.items():
@@ -1163,8 +1251,7 @@ def render_arc_view(arc_payload: list[dict[str, Any]], enabled: bool) -> str:
     with open(ARC_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__ARC_DATA__", ARC_TEMPLATE)
-    json_payload = json.dumps({"substances": arc_payload}, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script({"substances": arc_payload}, sort_keys=True)
     view = template_html.replace("__ARC_DATA__", json_payload)
     return view
 
@@ -1569,8 +1656,7 @@ def render_diff_view(diff_payload: list[dict[str, Any]], enabled: bool) -> str:
     with open(DIFF_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__DIFF_DATA__", DIFF_TEMPLATE)
-    json_payload = json.dumps({"substances": diff_payload}, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script({"substances": diff_payload}, sort_keys=True)
     return template_html.replace("__DIFF_DATA__", json_payload)
 
 
@@ -1859,8 +1945,7 @@ def render_quiz_view(quiz_payload: dict[str, Any], enabled: bool) -> str:
     with open(QUIZ_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__QUIZ_DATA__", QUIZ_TEMPLATE)
-    json_payload = json.dumps(quiz_payload, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script(quiz_payload, sort_keys=True)
     return template_html.replace("__QUIZ_DATA__", json_payload)
 
 
@@ -1883,8 +1968,7 @@ def render_journal_view(payload: dict[str, Any], enabled: bool) -> str:
     with open(JOURNAL_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__JOURNAL_DATA__", JOURNAL_TEMPLATE)
-    json_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script(payload, sort_keys=True)
     return template_html.replace("__JOURNAL_DATA__", json_payload)
 
 
@@ -2144,8 +2228,7 @@ def render_cross_model_view(payload: dict[str, Any], enabled: bool) -> str:
     with open(CROSS_MODEL_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__CROSS_MODEL_DATA__", CROSS_MODEL_TEMPLATE)
-    json_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script(payload, sort_keys=True)
     return template_html.replace("__CROSS_MODEL_DATA__", json_payload)
 
 
@@ -2289,8 +2372,7 @@ def render_eval_grid_view(payload: dict[str, Any], enabled: bool) -> str:
     with open(EVAL_GRID_TEMPLATE) as f:
         template_html = f.read()
     _invalidate_template_marker(template_html, "__EVAL_GRID_DATA__", EVAL_GRID_TEMPLATE)
-    json_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    json_payload = json_payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    json_payload = json_for_script(payload, sort_keys=True)
     return template_html.replace("__EVAL_GRID_DATA__", json_payload)
 
 
@@ -2320,14 +2402,17 @@ def render_page(
 
     total_songs = sum(len(exp.get("tracks", [])) for exp in music)
     replacements = {
-        "__PERSONAS__": json.dumps(persona_data, ensure_ascii=False),
-        "__JOURNALS__": json.dumps(journal_data, ensure_ascii=False),
-        "__EXPERIMENTS__": json.dumps(experiments, ensure_ascii=False),
-        "__MUSIC__": json.dumps(music, ensure_ascii=False),
-        "__FLAGS__": json.dumps(enabled_section_flags()),
+        "__PERSONAS__": json_for_script(persona_data),
+        "__JOURNALS__": json_for_script(journal_data),
+        "__EXPERIMENTS__": json_for_script(experiments),
+        "__MUSIC__": json_for_script(music),
+        "__FLAGS__": json_for_script(enabled_section_flags()),
         "__CYCLE_COUNT__": str(total_cycles),
         "__EXP_COUNT__": str(len(experiments)),
         "__MUSIC_COUNT__": str(total_songs),
+        # The headline and counter tags state how many substances the page
+        # ships; a hardcoded count went stale the moment the 11th was added.
+        "__SUBSTANCE_COUNT__": str(len(persona_data)),
         **{f"__{key.upper()}__": value for key, value in sections.items()},
     }
     for placeholder, value in replacements.items():
@@ -2448,10 +2533,11 @@ def build() -> None:
         log_event("build.start", trace_id=trace_id, output=OUTPUT)
         try:
             journals, experiments, music, total_cycles = collect_site_data()
+            section_flags = enabled_section_flags()
 
             log_event("build.stage", stage="sync_music_audio")
             breadcrumb("build", "sync music audio")
-            sync_music_audio()
+            sync_music_audio(music, required=section_flags.get(MUSIC_FLAG, False))
 
             log_event("build.stage", stage="persona_states")
             persona_data = build_persona_payload(journals)
@@ -2462,7 +2548,6 @@ def build() -> None:
 
             log_event("build.stage", stage="render")
             substances = load_substances()
-            section_flags = enabled_section_flags()
             substance_links = render_substance_links(substances, section_flags.get(SUBSTANCES_FLAG, False))
             section_html = render_flag_gated_sections(journals, substances, experiments, section_flags)
 
