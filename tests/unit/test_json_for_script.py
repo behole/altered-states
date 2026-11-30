@@ -23,7 +23,9 @@ import build
 # Sequences an HTML tokenizer or a JavaScript parser treats specially inside a
 # script element. None may survive into the embedded payload as a literal.
 HOSTILE = "</script><script>alert(1)</script><!---->-->&\u2028\u2029<script src=x>"
-SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>)(.*?)</script>", re.IGNORECASE | re.DOTALL)
+# A script element the way the HTML tokenizer sees one: a case-insensitive
+# opener that may carry attributes, and an end tag that may carry whitespace.
+SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>)(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 DATA_LITERALS = ("PERSONAS", "JOURNALS", "EXPERIMENTS", "MUSIC")
 
 

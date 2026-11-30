@@ -133,6 +133,16 @@ def _template() -> str:
     return TEMPLATE.read_text(encoding="utf-8")
 
 
+# One script element the way the HTML tokenizer sees it: a case-insensitive
+# opener that may carry attributes, and an end tag that may carry whitespace.
+SCRIPT_ELEMENT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def _script_blocks(html: str) -> list[tuple[str, str]]:
+    """Every (attributes, body) script element in ``html``, in order."""
+    return [(attributes.strip(), body) for attributes, body in SCRIPT_ELEMENT.findall(html)]
+
+
 def _page_script(
     *,
     personas: list[dict[str, Any]] = PERSONAS,
@@ -141,8 +151,8 @@ def _page_script(
     music: list[dict[str, Any]] = MUSIC,
 ) -> str:
     """The template's main script with its data placeholders filled."""
-    blocks = re.findall(r"<script>(.*?)</script>", _template(), flags=re.DOTALL)
-    (block,) = [item for item in blocks if "const PERSONAS = __PERSONAS__;" in item]
+    # Found by content: the template also carries a theme script in <head>.
+    (block,) = [body for _attributes, body in _script_blocks(_template()) if "const PERSONAS = __PERSONAS__;" in body]
     main: str = block
     for placeholder, payload in (
         ("__PERSONAS__", personas),
@@ -842,8 +852,12 @@ QUIZ_DATA = {
 def _quiz_page_script() -> str:
     """The quiz's script with its final render call swapped for a hand-off of
     its handlers: it is an IIFE, so its own functions are the only way in."""
-    (quiz_script,) = re.findall(r"<script>(.*?)</script>", QUIZ_TEMPLATE.read_text(encoding="utf-8"), flags=re.DOTALL)
-    script: str = quiz_script
+    # The quiz template also carries its data in a JSON-typed script element.
+    script = next(
+        body
+        for _attributes, body in _script_blocks(QUIZ_TEMPLATE.read_text(encoding="utf-8"))
+        if "function onGuess" in body
+    )
     init = "  renderQuizView();\n})();"
     assert script.count(init) == 1
     # renderQuizView() shuffles the round order and draws; keep the shuffle so
@@ -1118,8 +1132,8 @@ def test_the_interpolation_check_rejects_raw_data(expression: str) -> None:
         "persona ? 'Say something to ' + escHtml(persona.name) + '...' : 'Select a persona from the sidebar to begin.'",
         "m.role === 'user' ? '👤' : escHtml(persona ? persona.emoji : '🤖')",
         "escHtml(persona ? persona.emoji : '🧪')",
-        "entry.questions && entry.questions.length ? `<ul>${entry.questions.map(q => `<li>${escHtml(q)}</li>`)"
-        ".join('')}</ul>` : ''",
+        "entry.questions && entry.questions.length ? "
+        + "`<ul>${entry.questions.map(q => `<li>${escHtml(q)}</li>`).join('')}</ul>` : ''",
     ],
 )
 def test_the_interpolation_check_accepts_escaped_values(expression: str) -> None:
@@ -1159,7 +1173,7 @@ def test_every_id_a_page_script_looks_up_exists_in_that_page(tmp_path: Path, mon
     for page_path in pages:
         page = page_path.read_text(encoding="utf-8")
         declared = set(re.findall(r'\bid="([^"]+)"', page))
-        for script in re.findall(r"<script\b[^>]*>(.*?)</script>", page, flags=re.DOTALL):
+        for _attributes, script in _script_blocks(page):
             for looked_up in re.findall(r"""getElementById\(\s*(['"])([^'"]+)\1\s*\)""", script):
                 element_id = looked_up[1]
                 if element_id in RUNTIME_CREATED_IDS:
