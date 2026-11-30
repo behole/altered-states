@@ -266,7 +266,9 @@ def main() -> None:
     port = parse_port(args)
 
     if "--build" in args:
-        build_and_deploy()
+        # A one-shot build, exactly as the usage text says. This used to call
+        # build_and_deploy(), so regenerating the site also published it.
+        build()
         return
 
     serve_only = "--serve-only" in args

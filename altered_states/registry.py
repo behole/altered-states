@@ -17,6 +17,9 @@ from typing import Any
 
 NAMESPACE = "altered_states"
 
+# Sorted label pairs, the identity of one series within a metric family.
+_Labels = tuple[tuple[str, str], ...]
+
 _HELP: dict[str, str] = {
     "build_runs": "Number of site builds executed.",
     "build_duration_seconds": "Wall-clock duration of a site build.",
@@ -77,24 +80,58 @@ class Registry:
     def _render_labels(labels: tuple[tuple[str, str], ...]) -> str:
         if not labels:
             return ""
-        rendered = ",".join(f'{key}="{value}"' for key, value in labels)
+
+        # A label value is a quoted string: backslash, double quote and
+        # newline are the only characters that need escaping.
+        def quote(value: str) -> str:
+            return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+        rendered = ",".join(f'{key}="{quote(value)}"' for key, value in labels)
         return "{" + rendered + "}"
 
+    @staticmethod
+    def _family_header(name: str, kind: str) -> list[str]:
+        header = [f"# TYPE {NAMESPACE}_{name} {kind}"]
+        if name in _HELP:
+            header.insert(0, f"# HELP {NAMESPACE}_{name} {_HELP[name]}")
+        return header
+
     def render_prometheus(self) -> str:
-        """Render every series in Prometheus text exposition format."""
+        """Render every series in Prometheus text exposition format.
+
+        ``# HELP`` and ``# TYPE`` describe a metric family and may appear once
+        per metric name. Prometheus rejects a second one by dropping the whole
+        file, so they are emitted per family, never per series — a gauge set
+        once per section would otherwise repeat its type line for each.
+        """
         lines: list[str] = []
+
+        counters: dict[str, list[tuple[_Labels, float]]] = {}
         for (name, labels), value in sorted(self._counters.items()):
-            lines.append(f"# HELP {NAMESPACE}_{name} {_HELP.get(name, name)}")
-            lines.append(f"# TYPE {NAMESPACE}_{name} counter")
-            lines.append(f"{NAMESPACE}_{name}{self._render_labels(labels)} {value:g}")
+            counters.setdefault(name, []).append((labels, value))
+        for counter, counter_members in sorted(counters.items()):
+            lines.extend(self._family_header(counter, "counter"))
+            lines.extend(
+                f"{NAMESPACE}_{counter}{self._render_labels(labels)} {value:g}" for labels, value in counter_members
+            )
+
+        gauges: dict[str, list[tuple[_Labels, float]]] = {}
         for (name, labels), value in sorted(self._gauges.items()):
-            lines.append(f"# TYPE {NAMESPACE}_{name} gauge")
-            lines.append(f"{NAMESPACE}_{name}{self._render_labels(labels)} {value:g}")
-        for (name, labels), values in sorted(self._histograms.items()):
-            lines.append(f"# TYPE {NAMESPACE}_{name} summary")
-            total = sum(values)
-            lines.append(f"{NAMESPACE}_{name}_sum{self._render_labels(labels)} {total:g}")
-            lines.append(f"{NAMESPACE}_{name}_count{self._render_labels(labels)} {len(values)}")
+            gauges.setdefault(name, []).append((labels, value))
+        for gauge, gauge_members in sorted(gauges.items()):
+            lines.extend(self._family_header(gauge, "gauge"))
+            lines.extend(
+                f"{NAMESPACE}_{gauge}{self._render_labels(labels)} {value:g}" for labels, value in gauge_members
+            )
+
+        histograms: dict[str, list[tuple[_Labels, list[float]]]] = {}
+        for (name, labels), observations in sorted(self._histograms.items()):
+            histograms.setdefault(name, []).append((labels, observations))
+        for histogram, histogram_members in sorted(histograms.items()):
+            lines.extend(self._family_header(histogram, "summary"))
+            for labels, observations in histogram_members:
+                lines.append(f"{NAMESPACE}_{histogram}_sum{self._render_labels(labels)} {sum(observations):g}")
+                lines.append(f"{NAMESPACE}_{histogram}_count{self._render_labels(labels)} {len(observations)}")
         return "\n".join(lines) + "\n"
 
     def as_dict(self) -> dict[str, Any]:

@@ -290,6 +290,11 @@ altered-states/
     og/                  OG share-card assets referenced by substance pages
                          (one PNG card per substance, generated deterministically
                          by build.py via altered_states.og)
+    music/               The audio the Music section plays, one MP3 per track per
+                         experiment — deploy copies of experiments/music/*/audio/,
+                         synced by build.py and COMMITTED: Cloudflare Pages builds
+                         production from the commit, and nothing under site/ may
+                         be git-ignored
     wheel/               Slot-machine project wheel: a hand-written page + projects.json,
                          not touched by build.py; committed and gated by the
                          site.experiment_wheel flag
@@ -299,6 +304,8 @@ altered-states/
     integration/                       Whole-pipeline tests (offline)
     conftest.py                        Shared pytest fixtures
     fixtures/golden/                   Golden snapshot fixtures for content/build output
+    fixtures/site_script_runner.js     Stand-in DOM that runs the page's own
+                                        JavaScript under Node for unit tests
     prompts.json                       Prompt fixtures
     prompts-love.json                  Prompt fixture for the love-combo experiment
     responses/                         Captured response fixtures
@@ -378,6 +385,14 @@ pytest tests/unit/test_metrics.py -n0 --reruns 0   # one file, no scheduler
 
 `pyproject.toml` sets `--strict-markers`, so a typo in a marker fails the run
 instead of silently doing nothing.
+
+The page's JavaScript has no build step — the template's inline script is what
+runs in the browser — so `tests/unit/test_site_script.py` runs that exact
+script (and the quiz's guess handler) under Node against a small stand-in DOM,
+`tests/fixtures/site_script_runner.js`, and asserts what it renders and does:
+escaped output, which audio element the player keeps, where a chat reply is
+filed. Node ships on CI runners; those tests skip only on a machine that has
+neither CI nor node.
 
 ### Dependencies, security, and automation
 
