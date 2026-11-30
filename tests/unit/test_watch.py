@@ -111,6 +111,22 @@ class TestFlagSurface:
 
         assert calls["deploy"] == []  # no deploy in a single --build-free iteration
 
+    def test_build_flag_builds_without_deploying_or_serving(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`--build` is documented as a one-shot build only. It used to call
+        build_and_deploy(), so regenerating the site also published it."""
+        calls = _patch_watcher(monkeypatch)
+
+        def must_not_run(*_a: object, **_k: object) -> None:
+            raise AssertionError("--build must not start the server or the watcher")
+
+        monkeypatch.setattr(watch, "make_server", must_not_run)
+        monkeypatch.setattr(watch, "watch_loop", must_not_run)
+        monkeypatch.setattr(sys, "argv", ["watch.py", "--build"])
+
+        watch.main()
+
+        assert calls == {"build": [1], "deploy": []}
+
 
 class TestFlagParsingHelpers:
     def test_parse_port_still_supports_both_forms(self) -> None:
