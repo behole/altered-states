@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 import build
+from tests.script_elements import script_elements
 
 REPO_ROOT = Path(build.BASE).resolve()
 TEMPLATE = REPO_ROOT / "site" / "index.template.html"
@@ -133,16 +134,6 @@ def _template() -> str:
     return TEMPLATE.read_text(encoding="utf-8")
 
 
-# One script element the way the HTML tokenizer sees it: a case-insensitive
-# opener that may carry attributes, and an end tag that may carry whitespace.
-SCRIPT_ELEMENT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
-
-
-def _script_blocks(html: str) -> list[tuple[str, str]]:
-    """Every (attributes, body) script element in ``html``, in order."""
-    return [(attributes.strip(), body) for attributes, body in SCRIPT_ELEMENT.findall(html)]
-
-
 def _page_script(
     *,
     personas: list[dict[str, Any]] = PERSONAS,
@@ -152,7 +143,7 @@ def _page_script(
 ) -> str:
     """The template's main script with its data placeholders filled."""
     # Found by content: the template also carries a theme script in <head>.
-    (block,) = [body for _attributes, body in _script_blocks(_template()) if "const PERSONAS = __PERSONAS__;" in body]
+    (block,) = [body for _attributes, body in script_elements(_template()) if "const PERSONAS = __PERSONAS__;" in body]
     main: str = block
     for placeholder, payload in (
         ("__PERSONAS__", personas),
@@ -855,7 +846,7 @@ def _quiz_page_script() -> str:
     # The quiz template also carries its data in a JSON-typed script element.
     script = next(
         body
-        for _attributes, body in _script_blocks(QUIZ_TEMPLATE.read_text(encoding="utf-8"))
+        for _attributes, body in script_elements(QUIZ_TEMPLATE.read_text(encoding="utf-8"))
         if "function onGuess" in body
     )
     init = "  renderQuizView();\n})();"
@@ -1173,7 +1164,7 @@ def test_every_id_a_page_script_looks_up_exists_in_that_page(tmp_path: Path, mon
     for page_path in pages:
         page = page_path.read_text(encoding="utf-8")
         declared = set(re.findall(r'\bid="([^"]+)"', page))
-        for _attributes, script in _script_blocks(page):
+        for _attributes, script in script_elements(page):
             for looked_up in re.findall(r"""getElementById\(\s*(['"])([^'"]+)\1\s*\)""", script):
                 element_id = looked_up[1]
                 if element_id in RUNTIME_CREATED_IDS:

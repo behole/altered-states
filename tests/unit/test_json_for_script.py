@@ -19,13 +19,11 @@ from typing import Any
 import pytest
 
 import build
+from tests.script_elements import script_elements
 
 # Sequences an HTML tokenizer or a JavaScript parser treats specially inside a
 # script element. None may survive into the embedded payload as a literal.
 HOSTILE = "</script><script>alert(1)</script><!---->-->&\u2028\u2029<script src=x>"
-# A script element the way the HTML tokenizer sees one: a case-insensitive
-# opener that may carry attributes, and an end tag that may carry whitespace.
-SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>)(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 DATA_LITERALS = ("PERSONAS", "JOURNALS", "EXPERIMENTS", "MUSIC")
 
 
@@ -80,7 +78,7 @@ class TestRealTemplateSurvivesHostileData:
         )
         for sequence in ("</script>", "<script", "<!--", "-->"):
             assert hostile.count(sequence) == benign.count(sequence), sequence
-        assert len(SCRIPT_BLOCK.findall(hostile)) == len(SCRIPT_BLOCK.findall(benign))
+        assert len(script_elements(hostile)) == len(script_elements(benign))
         assert "</script><script>" not in hostile
         # Every copy of the payload reaches the page escaped: chatPrompt,
         # experience, reflection, experiment title, response, track title, lyrics.
@@ -110,33 +108,33 @@ class TestSectionPayloadsSurviveHostileData:
 
     def test_arc_view_block_round_trips(self) -> None:
         view = build.render_arc_view([{"id": "lsd", "arc": {"summary": HOSTILE}}], True)
-        block = SCRIPT_BLOCK.findall(view)[0][1]
+        block = script_elements(view)[0][1]
         assert "</script>" not in block
         assert json.loads(block) == {"substances": [{"id": "lsd", "arc": {"summary": HOSTILE}}]}
 
     def test_diff_view_block_round_trips(self) -> None:
         view = build.render_diff_view([{"id": "lsd", "language": HOSTILE}], True)
-        block = SCRIPT_BLOCK.findall(view)[0][1]
+        block = script_elements(view)[0][1]
         assert json.loads(block) == {"substances": [{"id": "lsd", "language": HOSTILE}]}
 
     def test_quiz_view_block_round_trips(self) -> None:
         payload = {"items": [{"quote": HOSTILE, "answer": "lsd"}]}
-        block = SCRIPT_BLOCK.findall(build.render_quiz_view(payload, True))[0][1]
+        block = script_elements(build.render_quiz_view(payload, True))[0][1]
         assert json.loads(block) == payload
 
     def test_journal_view_block_round_trips(self) -> None:
         payload = {"axes": ["a"], "characters": [{"id": "lsd", "note": HOSTILE}]}
-        block = SCRIPT_BLOCK.findall(build.render_journal_view(payload, True))[0][1]
+        block = script_elements(build.render_journal_view(payload, True))[0][1]
         assert json.loads(block) == payload
 
     def test_cross_model_view_block_round_trips(self) -> None:
         payload = {"pairs": [{"response": HOSTILE}]}
-        block = SCRIPT_BLOCK.findall(build.render_cross_model_view(payload, True))[0][1]
+        block = script_elements(build.render_cross_model_view(payload, True))[0][1]
         assert json.loads(block) == payload
 
     def test_eval_grid_view_block_round_trips(self) -> None:
         payload = {"grids": [{"cells": [HOSTILE]}], "runs": []}
-        block = SCRIPT_BLOCK.findall(build.render_eval_grid_view(payload, True))[0][1]
+        block = script_elements(build.render_eval_grid_view(payload, True))[0][1]
         assert json.loads(block) == payload
 
 
@@ -153,7 +151,7 @@ class TestBuiltPageIsWellFormed:
         build.build()
 
         page = (tmp_path / "index.html").read_text()
-        blocks = SCRIPT_BLOCK.findall(page)
+        blocks = script_elements(page)
         assert len(blocks) >= 6
         json_blocks = 0
         for opener, body in blocks:
@@ -169,6 +167,6 @@ class TestBuiltPageIsWellFormed:
         for page_path in (tmp_path / "site").rglob("index.html"):
             if page_path == tmp_path / "index.html":
                 continue
-            for opener, body in SCRIPT_BLOCK.findall(page_path.read_text()):
+            for opener, body in script_elements(page_path.read_text()):
                 if 'type="application/json"' in opener:
                     json.loads(body)
