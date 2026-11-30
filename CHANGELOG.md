@@ -6,6 +6,123 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+### Fixed
+- **The music section plays again.** Every one of the 30 songs was silent in
+  production. Cloudflare Pages builds from the git commit, and the deploy
+  copies of the audio (`site/music/*/*.mp3`) were git-ignored, so they were
+  never in it; the Pages fallback answered each track's URL with the home page
+  as `200 text/html`, and the player swallowed the error. The MP3s are now
+  tracked — byte-identical to `experiments/music/*/audio/`, so git stores each
+  file once — and `site/music/.gitignore` is gone. Three guards keep it that
+  way: `tests/unit/test_music_audio.py` fails on an advertised track that is
+  missing, empty, untracked, or matched by an ignore rule; `build.py` refuses
+  to publish a player it cannot serve audio for; and a CI step checks every
+  advertised URL against the commit. The stale `site/index.html` entry in the
+  root `.gitignore` is removed too — an ignore rule does nothing to a tracked
+  file but stops `git add site/` from ever re-adding an untracked one.
+- **A track is only advertised when its audio exists.** `load_music()` built a
+  URL from a declared `audio_file` whether or not the file was there; it now
+  logs `build.music_audio_missing` and advertises nothing.
+- **Music player.** Pausing and resuming restarts nothing — it used to build a
+  fresh element on every click, so a resumed track began at 0:00 and each
+  click stacked another seek listener on the same control. Switching tracks
+  tears the previous element down with its listener. Audio that will not load
+  is reported in the player (`unavailable`, disabled, with the reason as its
+  tooltip) instead of failing silently. The time label shows position and
+  total; the seek bar waits for metadata. A lyrics card's toggle keeps saying
+  "lyrics" after it is opened. Tracks without audio show no live button.
+- **Chat.** A saved custom base URL or model survives a reload: the settings
+  were re-read and overwritten with the provider's defaults on every load and
+  save, which blanked the `custom` provider entirely. A reply is filed under
+  the persona it was addressed to — it used to land in whichever conversation
+  was on screen when it arrived, under that persona's name. A relative base
+  URL is refused before any request: the blank `custom` provider used to POST
+  the visitor's API key to this site's own origin. An API error now really
+  falls back to a demo line, as the message always said it did. 2C-B has demo
+  responses; it could only ever answer `...`. An empty conversation shows the
+  typing indicator.
+- **Blocked storage no longer blanks the page.** In a sandboxed or cross-origin
+  frame, or with storage blocked, `localStorage` throws — and one unguarded
+  access at the top level of the page script aborted it before anything
+  rendered. All storage access is guarded, and the theme is applied in
+  `<head>` so dark-mode visitors no longer see a light flash first.
+- **Every value the page interpolates into markup is escaped.** Journal state
+  fields, titles, names and badges reached `innerHTML` raw; they are
+  model-generated text, and the chat keeps a visitor's API key in this
+  origin's storage. The track URL is no longer interpolated into an inline
+  handler (the player is addressed by index), and a test rejects any new
+  unescaped `${…}`.
+- **Model-generated text cannot close a `<script>` block.** `render_page()`
+  embedded the journal, experiment, music, persona and flag payloads with bare
+  `json.dumps`; one `</script>` anywhere in them would have ended the data
+  block and taken every interactive feature down. All twelve embedding sites
+  now go through `build.json_for_script()`, which emits `<`, `>`, `&`,
+  U+2028 and U+2029 as escapes and round-trips exactly.
+- **A correct quiz answer is outlined green.** The picked option was always
+  marked `quiz-option-picked-wrong`, and that rule is declared after the
+  correct one, so a right answer rendered red while the text said "correct!".
+- **The experiments gallery opens on the newest run.** `load_experiments()`
+  sorted by filename, whose shape is `<prompt-slug>-<date>`, so the default
+  tab was one of the oldest prompts and a June run sat fourth. It now sorts by
+  the header's `> Run:` timestamp, falling back to the filename stamp.
+- **The metrics textfile is valid Prometheus.** `# TYPE` (and `# HELP`) were
+  emitted once per series; a second one for a metric name makes Prometheus
+  drop the whole file. They are emitted once per family, and label values are
+  escaped. The committed page's textfile went from 25 type lines to 15.
+- **A failed cycle no longer erases a persona's state.** `get_persona_state()`
+  read the raw last journal entry; a failed cycle appends one that carries no
+  state, so every persona read `unknown` after a bad run. The state now comes
+  from the last successful cycle. The golden snapshot recorded the defect for
+  Psilocybin (`unknown` for a persona whose last real state is `settled`) and
+  is re-snapshotted for that one value.
+- **Share cards left in the other format are cleaned up.** The card format
+  depends on whether Pillow imports, and cleanup only knew the active one, so
+  an SVG from a no-Pillow build outlived every later PNG build — including the
+  flag-off path, which promises the directory holds no cards.
+- **`watch.py --build` builds and does not deploy.** Its docstring and usage
+  text always said "one-shot build only"; the code called `build_and_deploy()`,
+  so regenerating the site also published it.
+- **The golden re-snapshot procedure can no longer corrupt a snapshot.**
+  Running the documented `UPDATE_GOLDEN_SNAPSHOTS=1 pytest …` used to let the
+  module's seeded-mutation guards write their seeded payloads over the
+  snapshot that had just been regenerated. The guards now always compare.
+- **The page says eleven.** The hero, the counter tag, the `<title>` and the
+  About copy hardcoded "Ten" after 2C-B became the 11th persona; the count is
+  built from the payload. "Recent Journal Excerpts" stripes its cards by list
+  position instead of by `Math.random()`, and an unknown experiment index or
+  persona id no longer throws.
+### Changed
+- **`bin/rebuild-and-deploy.sh` builds from current code and fails loudly.**
+  It fetches and fast-forwards the base branch before building, and exits
+  non-zero if it cannot — a clone that was never fetched rebuilt months-old
+  code on every run and still logged "No site changes to push". It builds with
+  `make build`, the pinned recipe; plain `python3 build.py` rewrote all eleven
+  committed share cards with another Pillow's bytes each run. Its change gate
+  sees untracked output, so a first-ever substance page publishes on its own.
+  It returns the checkout to the branch it found even when `gh` fails part way,
+  and reports every failure as an `ERROR:` line.
+- **CI's "complete document" check matches the shape of a template marker.**
+  It grepped for four of the thirty-nine markers the templates carry, so
+  thirty-five unreplaced ones passed. A second step asserts that every track
+  the built page advertises is committed and non-empty.
+### Added
+- **Behavioural tests for the page's own JavaScript.** The template's inline
+  script is what runs in the browser and had no build step or test.
+  `tests/fixtures/site_script_runner.js` runs it — and the quiz's guess
+  handler — under Node against a small stand-in DOM;
+  `tests/unit/test_site_script.py` asserts what it renders, which audio
+  element the player keeps, under which persona a reply is filed, and that
+  every id a page script looks up exists in a built page. Node ships on CI
+  runners; the tests skip only on a machine that has neither CI nor node.
+- `tests/unit/test_music_audio.py` (advertised audio is real, committed, and
+  not ignored), `tests/unit/test_json_for_script.py` (hostile text survives as
+  data), and `tests/unit/test_rebuild_and_deploy.py` (the cron script, run for
+  real against a throwaway repository with a local `origin` and a stand-in
+  `gh`). `build.json_for_script()` and `build.experiment_run_time()`.
+
+---
+
 ## [1.0.0] — 2026-11-01
 ### Changed
 - **Provider migration: DeepSeek is the sanctioned default on all three
