@@ -3,7 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Altered States — Ten Voices, One Question</title>
+  <title>Altered States — __SUBSTANCE_COUNT__ Voices, One Question</title>
+  <script>
+  // Theme is applied before the first paint so a dark-mode visitor never sees
+  // a light flash. Storage access is guarded: in a sandboxed or cross-origin
+  // frame, or with storage blocked, localStorage throws — and an uncaught
+  // throw here would abort this script, not just the theme.
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem('theme'); } catch (e) {}
+    if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  })();
+  </script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
   <style>
     :root {
@@ -832,7 +845,7 @@
 <!-- ═══ HOME ═══ -->
 <div id="view-home" class="view-container active">
   <div class="hero">
-    <h1>Ten pharmacological voices. One open model.</h1>
+    <h1>__SUBSTANCE_COUNT__ pharmacological voices. One open model.</h1>
     <p>
       <strong>Altered States</strong> is a set of <a href="https://github.com/behole/altered-states" target="_blank" rel="noopener" style="color: var(--accent); text-decoration: underline;">open phenomenological skills</a>
       for any AI assistant. Type <code style="font-family: var(--font-mono); font-size: 0.9em; background: var(--state-bg); padding: 2px 6px; border-radius: 4px;">/psilocybin</code> or
@@ -855,7 +868,7 @@
       </a>
     </div>
     <div class="tags" style="margin-top: 24px;">
-      <span class="tag">10 substances</span>
+      <span class="tag">__SUBSTANCE_COUNT__ substances</span>
       <span class="tag">__CYCLE_COUNT__ temporal cycles</span>
       <span class="tag">__EXP_COUNT__ experiments</span>
       <span class="tag">__MUSIC_COUNT__ songs</span>
@@ -916,7 +929,7 @@
   </section>
 
   <section>
-    <div class="section-label">The Ten</div>
+    <div class="section-label">The voices</div>
     <div class="section-title">Personas</div>
     <div class="section-desc">
       Click any persona to explore their journal &mdash; an evolving record of autonomous phenomenological cycles.
@@ -1024,8 +1037,8 @@
   <section style="padding-top: 0;">
     <div class="about-content">
       <p>
-        <strong>Altered States</strong> is a phenomenological modeling project. Each of the ten
-        personas is a behavioral skill &mdash; a detailed set of instructions capturing what a
+        <strong>Altered States</strong> is a phenomenological modeling project. Each of the
+        __SUBSTANCE_COUNT__ personas is a behavioral skill &mdash; a detailed set of instructions capturing what a
         specific substance <em>actually does</em> to consciousness, based on published research,
         clinical observations, and trip reports.
       </p>
@@ -1079,6 +1092,43 @@ function flagOn(name) {
   return FLAGS[name] === true;
 }
 
+// ═══ UTILS ═══
+// Every data value that reaches innerHTML goes through one of these. The
+// payloads are model-generated text, and the chat keeps a visitor's API key in
+// this origin's localStorage — so an unescaped field is not a cosmetic bug,
+// it is a path to that key.
+function escHtml(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// Attribute contexts additionally need their quotes escaped.
+function escAttr(s) {
+  return escHtml(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function formatDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  return d.toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+}
+
+// localStorage throws (SecurityError on access, QuotaExceededError on write)
+// in private windows, sandboxed or cross-origin frames, and cookie-blocking
+// contexts. All access goes through here: an unguarded getItem at the top
+// level once aborted the whole init script and left the page unrendered.
+const store = {
+  get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+  set(key, value) { try { localStorage.setItem(key, value); return true; } catch (e) { return false; } }
+};
+
 // ═══ VIEW ROUTING ═══
 function showView(name) {
   document.querySelectorAll('.view-container').forEach(v => v.classList.remove('active'));
@@ -1093,13 +1143,13 @@ function showView(name) {
 function renderPersonaGrid() {
   const grid = document.getElementById('persona-grid');
   grid.innerHTML = PERSONAS.map(p => `
-    <a class="persona-card" onclick="showJournal('${p.id}')">
-      <span class="emoji">${p.emoji}</span>
-      <span class="name">${p.name}</span>
-      <span class="character">${p.character}</span>
+    <a class="persona-card" href="#journals" onclick="showJournal('${escAttr(p.id)}'); return false;">
+      <span class="emoji">${escHtml(p.emoji)}</span>
+      <span class="name">${escHtml(p.name)}</span>
+      <span class="character">${escHtml(p.character)}</span>
       <span class="meta">
-        <span class="state">${p.currentState}</span>
-        &middot; ${p.cycleCount} cycles
+        <span class="state">${escHtml(p.currentState)}</span>
+        &middot; ${escHtml(p.cycleCount)} cycles
       </span>
     </a>
   `).join('');
@@ -1119,15 +1169,17 @@ function renderRecentExcerpts() {
     .sort((a, b) => new Date(b.entry.timestamp) - new Date(a.entry.timestamp))
     .slice(0, 3);
 
-  container.innerHTML = recent.map(r => `
-    <div class="journal-entry${Math.random() > 0.5 ? '' : ' warm-bg'}" style="margin-bottom: 16px;">
+  // Striping follows list position, as it does in the journal view, so the
+  // section looks the same on every visit.
+  container.innerHTML = recent.map((r, i) => `
+    <div class="journal-entry${i % 2 === 1 ? ' warm-bg' : ''}" style="margin-bottom: 16px;">
       <div class="entry-header">
-        <div class="entry-cycle">${r.emoji} ${r.name} &mdash; Cycle ${r.entry.cycle || '?'}</div>
+        <div class="entry-cycle">${escHtml(r.emoji)} ${escHtml(r.name)} &mdash; Cycle ${escHtml(r.entry.cycle || '?')}</div>
         <div class="entry-timestamp">${formatDate(r.entry.timestamp)}</div>
       </div>
       <div class="entry-state">
-        <span>${r.entry.emotional_state || ''}</span>
-        ${r.entry.clarity ? `<span>clarity: ${r.entry.clarity}</span>` : ''}
+        <span>${escHtml(r.entry.emotional_state)}</span>
+        ${r.entry.clarity ? `<span>clarity: ${escHtml(r.entry.clarity)}</span>` : ''}
       </div>
       ${r.entry.experience ? `<div class="entry-experience">${escHtml(r.entry.experience)}</div>` : ''}
       ${r.entry.reflections && r.entry.reflections.length ? `
@@ -1145,14 +1197,16 @@ let currentJournal = null;
 function renderJournalTabs() {
   const tabs = document.getElementById('journal-tabs');
   tabs.innerHTML = PERSONAS.map(p => `
-    <button class="js-tab" data-substance="${p.id}" onclick="showJournal('${p.id}')">
-      <span class="tab-emoji">${p.emoji}</span>
-      ${p.name}
+    <button class="js-tab" data-substance="${escAttr(p.id)}" onclick="showJournal('${escAttr(p.id)}')">
+      <span class="tab-emoji">${escHtml(p.emoji)}</span>
+      ${escHtml(p.name)}
     </button>
   `).join('');
 }
 
 function showJournal(id) {
+  const persona = PERSONAS.find(p => p.id === id);
+  if (!persona) return;
   currentJournal = id;
   showView('journals');
 
@@ -1161,7 +1215,6 @@ function showJournal(id) {
     t.classList.toggle('active', t.dataset.substance === id);
   });
 
-  const persona = PERSONAS.find(p => p.id === id);
   const journal = JOURNALS[id] || [];
 
   document.getElementById('journal-title').textContent =
@@ -1173,14 +1226,14 @@ function showJournal(id) {
     return `
       <div class="journal-entry${isWarm ? ' warm-bg' : ''}">
         <div class="entry-header">
-          <div class="entry-cycle">Cycle ${entry.cycle || '?'}</div>
+          <div class="entry-cycle">Cycle ${escHtml(entry.cycle || '?')}</div>
           <div class="entry-timestamp">${formatDate(entry.timestamp)}</div>
         </div>
         <div class="entry-state">
-          ${entry.emotional_state ? `<span>${entry.emotional_state}</span>` : ''}
-          ${entry.clarity ? `<span>clarity: ${entry.clarity}</span>` : ''}
-          ${entry.integration ? `<span>integration: ${entry.integration}</span>` : ''}
-          ${entry.intensity ? `<span>intensity: ${entry.intensity}</span>` : ''}
+          ${entry.emotional_state ? `<span>${escHtml(entry.emotional_state)}</span>` : ''}
+          ${entry.clarity ? `<span>clarity: ${escHtml(entry.clarity)}</span>` : ''}
+          ${entry.integration ? `<span>integration: ${escHtml(entry.integration)}</span>` : ''}
+          ${entry.intensity ? `<span>intensity: ${escHtml(entry.intensity)}</span>` : ''}
         </div>
         ${entry.experience ? `<div class="entry-experience">${escHtml(entry.experience)}</div>` : ''}
         ${entry.reflections && entry.reflections.length ? `
@@ -1206,24 +1259,25 @@ function renderExpTabs() {
   tabs.innerHTML = EXPERIMENTS.map((exp, i) => `
     <button class="exp-tab${i === 0 ? ' active' : ''}" data-index="${i}"
             onclick="showExperiment(${i})">
-      ${exp.title}
+      ${escHtml(exp.title)}
     </button>
   `).join('');
 }
 
 function showExperiment(index) {
+  const exp = EXPERIMENTS[index];
+  if (!exp) return;
   currentExp = index;
   document.querySelectorAll('.exp-tab').forEach(t => {
     t.classList.toggle('active', parseInt(t.dataset.index) === index);
   });
-  const exp = EXPERIMENTS[index];
   const container = document.getElementById('exp-content');
   container.innerHTML = exp.substances.map(s => `
     <div class="substance-section">
       <div class="substance-header">
-        <span class="emoji">${s.emoji}</span>
-        <span class="name">${s.name}</span>
-        <span class="character">&mdash; ${s.character}</span>
+        <span class="emoji">${escHtml(s.emoji)}</span>
+        <span class="name">${escHtml(s.name)}</span>
+        <span class="character">&mdash; ${escHtml(s.character)}</span>
       </div>
       <div class="substance-intensity">${escHtml(s.intensity)}</div>
       <div class="substance-response">${escHtml(s.response)}</div>
@@ -1234,142 +1288,176 @@ function showExperiment(index) {
 // ═══ MUSIC ═══
 let currentMusic = null;
 
+const PLAY_ICON = '&#9654;';
+const PAUSE_ICON = '&#9646;&#9646;';
+
 function renderMusicTabs() {
   const tabs = document.getElementById('music-tabs');
   tabs.innerHTML = MUSIC.map((exp, i) => `
     <button class="exp-tab${i === 0 ? ' active' : ''}" data-index="${i}"
             onclick="showMusic(${i})">
-      ${exp.title}
+      ${escHtml(exp.title)}
     </button>
   `).join('');
 }
 
 function showMusic(index) {
+  const exp = MUSIC[index];
+  if (!exp || index === currentMusic) return;
   currentMusic = index;
+  // The player belongs to the visible card. Re-rendering would remove the
+  // controls a running track is bound to, so the track stops here instead of
+  // playing on with no way to pause it.
+  stopAudio();
   document.querySelectorAll('#music-tabs .exp-tab').forEach(t => {
     t.classList.toggle('active', parseInt(t.dataset.index) === index);
   });
-  const exp = MUSIC[index];
-  if (!exp) return;
   const container = document.getElementById('music-content');
-  container.innerHTML = exp.tracks.map(t => {
+  container.innerHTML = exp.tracks.map((t, trackIndex) => {
     const hasLyrics = !!t.lyrics;
     const hasGenre = !!t.genre;
+    const noun = hasLyrics ? 'lyrics' : 'description';
     return `
     <div class="music-card">
       <div class="music-card-header">
-        <span class="emoji">${t.emoji}</span>
+        <span class="emoji">${escHtml(t.emoji)}</span>
         <div class="info">
-          <div class="name">${t.name}</div>
-          <div class="character">${t.character}</div>
+          <div class="name">${escHtml(t.name)}</div>
+          <div class="character">${escHtml(t.character)}</div>
         </div>
-        ${hasGenre ? `<span class="music-genre-badge">${escHtml(t.genre)}</span>` : (t.platform ? `<span class="platform-badge">${t.platform}</span>` : '')}
+        ${hasGenre ? `<span class="music-genre-badge">${escHtml(t.genre)}</span>` : (t.platform ? `<span class="platform-badge">${escHtml(t.platform)}</span>` : '')}
       </div>
       ${hasGenre && t.genre_why ? `<div class="music-genre-why">${escHtml(t.genre_why)}</div>` : ''}
-      ${hasLyrics ? `
-        <div class="music-description-toggle" onclick="toggleDesc(this)">
-          <span class="arrow">&#9654;</span> Read lyrics
-        </div>
-        <div class="music-description-body music-lyrics-body">${escHtml(t.lyrics)}</div>
-      ` : `
-        <div class="music-description-toggle" onclick="toggleDesc(this)">
-          <span class="arrow">&#9654;</span> Read description
-        </div>
-        <div class="music-description-body">${escHtml(t.description)}</div>
-      `}
+      <div class="music-description-toggle" data-noun="${noun}" onclick="toggleDesc(this)">
+        <span class="arrow">&#9654;</span> <span class="toggle-label">Read ${noun}</span>
+      </div>
+      <div class="music-description-body${hasLyrics ? ' music-lyrics-body' : ''}">${escHtml(hasLyrics ? t.lyrics : t.description)}</div>
       <div class="music-player">
-        <button class="play-btn" onclick="togglePlay(this, '${t.audio_url || ''}')">&#9654;</button>
-        <input type="range" class="seek-bar" value="0" max="100">
+        <button class="play-btn" onclick="togglePlay(this, ${index}, ${trackIndex})"
+                aria-label="Play ${escAttr(t.name)}" aria-pressed="false"${t.audio_url ? '' : ' disabled title="No audio for this track"'}>${PLAY_ICON}</button>
+        <input type="range" class="seek-bar" value="0" max="100" aria-label="Seek" disabled>
         <span class="time">${t.audio_url ? '0:00' : '--:--'}</span>
       </div>
     </div>
   `}).join('');
 }
 
-// Music player
-let activeAudio = null;
-let activeSeekBar = null;
-let activeTimeEl = null;
+// ═══ MUSIC PLAYER ═══
+// One <audio> per loaded track, torn down together with its seek listener when
+// the visitor switches tracks. Pausing keeps the element so the track resumes
+// where it stopped (it used to restart from 0:00, and every play click used to
+// stack another listener on the same seek bar). Audio that will not load is
+// reported in the player rather than failing silently.
+let audio = null;
+let audioBtn = null;    // the play button the loaded track belongs to
+let audioSeek = null;   // its seek bar
+let audioTime = null;   // its time label
+let onSeek = null;      // the listener attached to that seek bar
 
-function togglePlay(btn, url) {
-  if (!url) return;
+function stopAudio() {
+  if (!audio) return;
+  audioSeek.removeEventListener('input', onSeek);
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();  // release the decoder and buffered media, not just the element
+  audio = audioBtn = audioSeek = audioTime = onSeek = null;
+}
+
+function failAudio(el) {
+  if (audio !== el) return;  // another track has taken over
+  const btn = audioBtn, seekBar = audioSeek, timeEl = audioTime;
+  stopAudio();
+  reportUnavailable(btn, seekBar, timeEl);
+}
+
+function reportUnavailable(btn, seekBar, timeEl) {
+  btn.innerHTML = PLAY_ICON;
+  btn.setAttribute('aria-pressed', 'false');
+  btn.disabled = true;
+  btn.title = 'Audio could not be loaded';
+  seekBar.disabled = true;
+  timeEl.textContent = 'unavailable';
+}
+
+// Start the loaded track, or resume it. play() rejects with AbortError
+// whenever the request was merely interrupted (paused again right away);
+// any other rejection means the media would not load.
+function playAudio() {
+  const el = audio;
+  // Show the pause control at once: the element's own play event only fires
+  // once the media has loaded, which can take a moment.
+  audioBtn.innerHTML = PAUSE_ICON;
+  audioBtn.setAttribute('aria-pressed', 'true');
+  el.play().catch((err) => {
+    if (err && err.name === 'AbortError') return;
+    failAudio(el);
+  });
+}
+
+function togglePlay(btn, expIndex, trackIndex) {
+  const track = MUSIC[expIndex] && MUSIC[expIndex].tracks[trackIndex];
+  if (!track || !track.audio_url) return;
   const player = btn.closest('.music-player');
   const seekBar = player.querySelector('.seek-bar');
   const timeEl = player.querySelector('.time');
 
-  if (activeAudio && !activeAudio.paused) {
-    const sameTrack = activeAudio.dataset.url === url;
-    if (sameTrack) {
-      activeAudio.pause();
-      btn.innerHTML = '&#9654;';
-      return;
+  // This card's track is already loaded: toggle it in place.
+  if (audio && audioBtn === btn) {
+    if (audio.paused) {
+      playAudio();
+    } else {
+      audio.pause();
+      btn.innerHTML = PLAY_ICON;
+      btn.setAttribute('aria-pressed', 'false');
     }
-    // Pause previous
-    document.querySelectorAll('.play-btn').forEach(b => b.innerHTML = '&#9654;');
-    activeAudio.pause();
+    return;
   }
 
-  const audio = new Audio(url);
-  audio.dataset.url = url;
-  activeAudio = audio;
-  activeSeekBar = seekBar;
-  activeTimeEl = timeEl;
-  btn.innerHTML = '&#9646;&#9646;';
-
-  audio.addEventListener('timeupdate', () => {
-    if (audio.duration) {
-      seekBar.value = (audio.currentTime / audio.duration) * 100;
-      timeEl.textContent = formatTime(audio.currentTime);
+  stopAudio();
+  document.querySelectorAll('.play-btn').forEach(b => {
+    if (b !== btn && !b.disabled) {
+      b.innerHTML = PLAY_ICON;
+      b.setAttribute('aria-pressed', 'false');
     }
   });
 
-  audio.addEventListener('ended', () => {
-    btn.innerHTML = '&#9654;';
+  const el = new Audio(track.audio_url);
+  audio = el;
+  audioBtn = btn;
+  audioSeek = seekBar;
+  audioTime = timeEl;
+
+  const paint = () => {
+    if (!el.duration) return;
+    seekBar.value = (el.currentTime / el.duration) * 100;
+    timeEl.textContent = formatTime(el.currentTime) + ' / ' + formatTime(el.duration);
+  };
+  el.addEventListener('loadedmetadata', () => { seekBar.disabled = false; paint(); });
+  el.addEventListener('timeupdate', paint);
+  // Button state follows the element, so pause and play always agree with it.
+  el.addEventListener('play', () => { btn.innerHTML = PAUSE_ICON; btn.setAttribute('aria-pressed', 'true'); });
+  el.addEventListener('pause', () => { btn.innerHTML = PLAY_ICON; btn.setAttribute('aria-pressed', 'false'); });
+  el.addEventListener('ended', () => {
     seekBar.value = 0;
-    timeEl.textContent = formatTime(0);
-    activeAudio = null;
+    timeEl.textContent = '0:00 / ' + formatTime(el.duration);
   });
+  el.addEventListener('error', () => failAudio(el));
+  onSeek = () => { if (el.duration) el.currentTime = (seekBar.value / 100) * el.duration; };
+  seekBar.addEventListener('input', onSeek);
 
-  seekBar.addEventListener('input', () => {
-    if (audio.duration) {
-      audio.currentTime = (seekBar.value / 100) * audio.duration;
-    }
-  });
-
-  audio.play().catch(() => {
-    btn.innerHTML = '&#9654;';
-  });
+  playAudio();
 }
 
 function toggleDesc(el) {
-  const arrow = el.querySelector('.arrow');
-  const body = el.nextElementSibling;
-  arrow.classList.toggle('open');
-  body.classList.toggle('open');
-  const label = arrow.classList.contains('open') ? 'Hide description' : 'Read description';
-  el.childNodes[el.childNodes.length - 1].textContent = ' ' + (arrow.classList.contains('open') ? 'Hide description' : 'Read description');
+  const open = el.querySelector('.arrow').classList.toggle('open');
+  el.nextElementSibling.classList.toggle('open', open);
+  el.querySelector('.toggle-label').textContent = (open ? 'Hide ' : 'Read ') + el.dataset.noun;
 }
 
 function formatTime(s) {
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return m + ':' + String(sec).padStart(2, '0');
-}
-
-// ═══ UTILS ═══
-function escHtml(s) {
-  if (!s) return '';
-  s = String(s);
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
-function formatDate(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric',
-    hour: '2-digit', minute: '2-digit'
-  });
 }
 
 // ═══ MOBILE NAV ═══
@@ -1380,34 +1468,26 @@ function closeMobileNav() {
   document.getElementById('nav-links').classList.remove('open');
 }
 
-// ═══ THEME TOGGLE ═══
-function toggleTheme() {
-  const html = document.documentElement;
-  const isDark = html.getAttribute('data-theme') === 'dark';
-  const next = isDark ? 'light' : 'dark';
-  html.setAttribute('data-theme', next === 'light' ? '' : 'dark');
-  document.getElementById('theme-toggle').innerHTML = next === 'dark' ? '&#9788;' : '&#9790;';
-  localStorage.setItem('theme', next);
+// ═══ THEME ═══
+// The theme itself is restored in <head>, before the first paint; this only
+// keeps the toggle's icon in step with it.
+function syncThemeToggle() {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  document.getElementById('theme-toggle').innerHTML = isDark ? '&#9788;' : '&#9790;';
 }
 
-// Restore saved theme
-(function() {
-  const saved = localStorage.getItem('theme');
-  if (saved === 'dark') {
-    document.documentElement.setAttribute('data-theme', 'dark');
-    document.getElementById('theme-toggle').innerHTML = '&#9788;';
-  }
-  // Also respect system preference if no saved choice
-  if (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    document.documentElement.setAttribute('data-theme', 'dark');
-    document.getElementById('theme-toggle').innerHTML = '&#9788;';
-  }
-})();
+function toggleTheme() {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  document.documentElement.setAttribute('data-theme', isDark ? '' : 'dark');
+  store.set('theme', isDark ? 'light' : 'dark');
+  syncThemeToggle();
+}
 
 // ═══ CHAT ═══
 let chatPersona = null;
-let chatMessages = [];
-let chatHistory = {}; // keyed by persona id
+let chatMessages = [];             // the conversation now on screen
+let chatHistory = {};              // every conversation, keyed by persona id
+const pendingReplies = new Set();  // persona ids still waiting for a reply
 
 const CHAT_PROVIDERS = {
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -1461,6 +1541,11 @@ const DEMO_RESPONSES = {
     "threads pull. the loom. the loom is everything. there is no loom. I am the thread being pulled through a hole that shouldn't exist.",
     "reality is a book someone is closing and we are all just... words... scrambling..."
   ],
+  "2c-b": [
+    "I like this question — it has a color. Somewhere between coral and gold, and it shifts when you say it out loud. Come sit with me a minute; things look better with company.",
+    "Listen to whatever's playing, or to the room if nothing is. See how the sound walks across the wall in little ribbons? That's what your words just did.",
+    "Where you're bright, I'm bright. Where you go quiet, I'll go quiet too — and we can watch the patterns breathe until something wants to be said."
+  ],
   ibogaine: [
     "My grandfather's hands. I remember them now. The way he held a tool, the way he knew the weight of things. The body remembers what the mind has buried.",
     "This is the long road. There is no shortcut through reckoning. You walk it one ancestor at a time, one truth at a time, one breath at a time.",
@@ -1468,27 +1553,32 @@ const DEMO_RESPONSES = {
   ]
 };
 
+function personaById(id) {
+  return PERSONAS.find(p => p.id === id);
+}
+
 function renderChatSidebar() {
   const sidebar = document.getElementById('chat-sidebar');
   sidebar.innerHTML = PERSONAS.map(p => `
-    <button class="chat-persona-btn${chatPersona === p.id ? ' active' : ''}" onclick="selectChatPersona('${p.id}')">
-      <span>${p.emoji}</span>
-      <span class="name">${p.name}</span>
+    <button class="chat-persona-btn${chatPersona === p.id ? ' active' : ''}" onclick="selectChatPersona('${escAttr(p.id)}')">
+      <span>${escHtml(p.emoji)}</span>
+      <span class="name">${escHtml(p.name)}</span>
     </button>
   `).join('');
 }
 
 function selectChatPersona(id) {
+  const p = personaById(id);
+  if (!p) return;
   chatPersona = id;
   renderChatSidebar();
-  const p = PERSONAS.find(x => x.id === id);
   document.getElementById('chat-header-info').innerHTML = `
-    <span class="emoji">${p.emoji}</span>
-    <span>${p.name} &mdash; ${p.character}</span>
+    <span class="emoji">${escHtml(p.emoji)}</span>
+    <span>${escHtml(p.name)} &mdash; ${escHtml(p.character)}</span>
   `;
   // restore history or start fresh
   chatMessages = chatHistory[id] || [];
-  renderChatMessages();
+  renderConversation(id);
   document.getElementById('chat-input').disabled = false;
   document.getElementById('chat-send').disabled = false;
   document.getElementById('chat-input').focus();
@@ -1496,11 +1586,12 @@ function selectChatPersona(id) {
 
 function renderChatMessages() {
   const container = document.getElementById('chat-messages');
+  const persona = personaById(chatPersona);
   if (chatMessages.length === 0) {
     container.innerHTML = `
       <div class="chat-placeholder">
-        <span class="emoji">${chatPersona ? PERSONAS.find(p => p.id === chatPersona).emoji : '🧪'}</span>
-        <div>${chatPersona ? 'Say something to ' + PERSONAS.find(p => p.id === chatPersona).name + '...' : 'Select a persona from the sidebar to begin.'}</div>
+        <span class="emoji">${escHtml(persona ? persona.emoji : '🧪')}</span>
+        <div>${persona ? 'Say something to ' + escHtml(persona.name) + '...' : 'Select a persona from the sidebar to begin.'}</div>
         <div style="font-size: 12px; max-width: 320px;">
           No API key? The chat works in demo mode with pre-written responses.
           Add your own key in Settings for live LLM responses.
@@ -1510,74 +1601,101 @@ function renderChatMessages() {
     return;
   }
   container.innerHTML = chatMessages.map(m => `
-    <div class="chat-message ${m.role}">
-      <div class="avatar">${m.role === 'user' ? '👤' : (PERSONAS.find(p => p.id === chatPersona)?.emoji || '🤖')}</div>
+    <div class="chat-message ${m.role === 'user' ? 'user' : 'bot'}">
+      <div class="avatar">${m.role === 'user' ? '👤' : escHtml(persona ? persona.emoji : '🤖')}</div>
       <div class="bubble">${escHtml(m.content)}</div>
     </div>
   `).join('');
   container.scrollTop = container.scrollHeight;
 }
 
+// Redraw the panel only if the visitor is still on that persona. A reply that
+// lands after they have switched is filed under its own persona and shown when
+// they come back to it — it used to be appended to whichever persona was on
+// screen, with that persona's name on it.
+function renderConversation(personaId) {
+  if (chatPersona !== personaId) return;
+  chatMessages = chatHistory[personaId] || [];
+  renderChatMessages();
+  if (pendingReplies.has(personaId)) addTypingIndicator();
+}
+
 function addTypingIndicator() {
+  if (document.getElementById('chat-typing')) return;
   const container = document.getElementById('chat-messages');
+  // The empty-state placeholder fills the panel; swap it out so the indicator
+  // is in view.
+  const placeholder = container.querySelector('.chat-placeholder');
+  if (placeholder) placeholder.remove();
   const el = document.createElement('div');
   el.className = 'chat-message bot';
   el.id = 'chat-typing';
   el.innerHTML = `
-    <div class="avatar">${PERSONAS.find(p => p.id === chatPersona)?.emoji || '🤖'}</div>
+    <div class="avatar">${escHtml(personaById(chatPersona) ? personaById(chatPersona).emoji : '🤖')}</div>
     <div class="bubble chat-typing"><span></span><span></span><span></span></div>
   `;
   container.appendChild(el);
   container.scrollTop = container.scrollHeight;
 }
 
-function removeTypingIndicator() {
-  const el = document.getElementById('chat-typing');
-  if (el) el.remove();
+// Demo mode: a deterministic pick from the persona's pre-written lines,
+// chosen by the message, with the short pause a typed reply would take.
+async function demoResponse(personaId, text) {
+  await new Promise(r => setTimeout(r, 800 + Math.random() * 800));
+  const responses = DEMO_RESPONSES[personaId] || ['...'];
+  const idx = Math.abs(text.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % responses.length;
+  return responses[idx];
 }
 
 async function sendChatMessage() {
   const input = document.getElementById('chat-input');
+  const personaId = chatPersona;
   const text = input.value.trim();
-  if (!text || !chatPersona) return;
+  if (!text || !personaId) return;
   input.value = '';
 
-  chatMessages.push({ role: 'user', content: text });
-  chatHistory[chatPersona] = chatMessages;
-  renderChatMessages();
+  // The conversation is bound to the persona it was addressed to.
+  const history = chatHistory[personaId] || (chatHistory[personaId] = []);
+  history.push({ role: 'user', content: text });
 
-  const settings = loadChatSettings();
-  addTypingIndicator();
+  // The form is the source of truth: settings are restored into it once at
+  // startup, and anything typed since is what gets used (and kept).
+  const settings = readChatSettingsForm();
+  saveChatSettings();
+
+  pendingReplies.add(personaId);
+  renderConversation(personaId);
 
   let response;
   if (settings.apiKey) {
     try {
-      response = await callChatAPI(text, settings);
+      response = await callChatAPI(personaId, history, settings);
     } catch (e) {
-      response = `[Error: ${e.message}. Falling back to demo mode.]`;
+      response = `[Error: ${(e && e.message) || e}. Falling back to demo mode.]\n\n` + (await demoResponse(personaId, text));
     }
   } else {
-    // demo mode: deterministic response based on message hash
-    await new Promise(r => setTimeout(r, 800 + Math.random() * 800));
-    const responses = DEMO_RESPONSES[chatPersona] || ["..."];
-    const idx = Math.abs(text.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % responses.length;
-    response = responses[idx];
+    response = await demoResponse(personaId, text);
   }
 
-  removeTypingIndicator();
-  chatMessages.push({ role: 'bot', content: response });
-  chatHistory[chatPersona] = chatMessages;
-  renderChatMessages();
+  pendingReplies.delete(personaId);
+  history.push({ role: 'bot', content: response });
+  renderConversation(personaId);
 }
 
-async function callChatAPI(userText, settings) {
-  const p = PERSONAS.find(x => x.id === chatPersona);
+async function callChatAPI(personaId, history, settings) {
+  const persona = personaById(personaId);
+  if (!persona) throw new Error('Unknown persona');
+  // A relative base URL would send the visitor's key to this site's own
+  // origin; the custom provider starts out blank, so say so instead.
+  if (!/^https?:\/\//i.test(settings.baseUrl)) {
+    throw new Error('add an absolute base URL (https://…) in Settings');
+  }
   const messages = [
-    { role: 'system', content: p.chatPrompt },
-    ...chatMessages.slice(-6).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
+    { role: 'system', content: persona.chatPrompt },
+    ...history.slice(-6).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
   ];
 
-  const resp = await fetch(settings.baseUrl + '/chat/completions', {
+  const resp = await fetch(settings.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1604,12 +1722,28 @@ function toggleChatSettings() {
   document.getElementById('chat-settings').classList.toggle('open');
 }
 
-function onChatProviderChange() {
-  const provider = document.getElementById('chat-provider').value;
-  const cfg = CHAT_PROVIDERS[provider];
-  document.getElementById('chat-base-url').value = cfg.baseUrl;
-  document.getElementById('chat-model').value = cfg.model;
+// ── Chat settings ──
+// The form holds the settings. They are restored from storage into it once, at
+// startup, and everything sent reads the form. Saving on load used to run the
+// provider defaults back over a visitor's own base URL or model.
+const CHAT_SETTINGS_KEY = 'alteredStatesChat';
+
+function readChatSettingsForm() {
+  return {
+    provider: document.getElementById('chat-provider').value,
+    apiKey: document.getElementById('chat-api-key').value,
+    baseUrl: document.getElementById('chat-base-url').value.trim(),
+    model: document.getElementById('chat-model').value.trim()
+  };
+}
+
+function saveChatSettings() {
+  store.set(CHAT_SETTINGS_KEY, JSON.stringify(readChatSettingsForm()));
+}
+
+function renderChatProviderHint() {
   const hint = document.getElementById('chat-provider-hint');
+  const provider = document.getElementById('chat-provider').value;
   if (provider === 'deepseek') {
     hint.innerHTML = 'DeepSeek offers free credits for new accounts. <a href="https://platform.deepseek.com/" target="_blank" rel="noopener" style="color: var(--accent);">Get a key &rarr;</a>';
   } else if (provider === 'openrouter') {
@@ -1617,34 +1751,34 @@ function onChatProviderChange() {
   } else {
     hint.innerHTML = 'Enter your custom OpenAI-compatible endpoint.';
   }
+}
+
+// Choosing a provider fills in that provider's defaults. The fields stay
+// editable, and what the visitor types is what gets used.
+function onChatProviderChange() {
+  const provider = document.getElementById('chat-provider').value;
+  const cfg = CHAT_PROVIDERS[provider] || CHAT_PROVIDERS.custom;
+  document.getElementById('chat-base-url').value = cfg.baseUrl;
+  document.getElementById('chat-model').value = cfg.model;
+  renderChatProviderHint();
   saveChatSettings();
 }
 
-function saveChatSettings() {
-  const settings = {
-    provider: document.getElementById('chat-provider').value,
-    apiKey: document.getElementById('chat-api-key').value,
-    baseUrl: document.getElementById('chat-base-url').value,
-    model: document.getElementById('chat-model').value
-  };
-  localStorage.setItem('alteredStatesChat', JSON.stringify(settings));
-}
-
-function loadChatSettings() {
+function initChatSettings() {
+  let saved = null;
   try {
-    const raw = localStorage.getItem('alteredStatesChat');
-    if (raw) {
-      const s = JSON.parse(raw);
-      document.getElementById('chat-provider').value = s.provider || 'deepseek';
-      document.getElementById('chat-api-key').value = s.apiKey || '';
-      document.getElementById('chat-base-url').value = s.baseUrl || CHAT_PROVIDERS[s.provider]?.baseUrl || '';
-      document.getElementById('chat-model').value = s.model || CHAT_PROVIDERS[s.provider]?.model || '';
-      onChatProviderChange();
-      return s;
-    }
-  } catch (e) {}
-  onChatProviderChange();
-  return { provider: 'deepseek', apiKey: '', baseUrl: CHAT_PROVIDERS.deepseek.baseUrl, model: CHAT_PROVIDERS.deepseek.model };
+    saved = JSON.parse(store.get(CHAT_SETTINGS_KEY) || 'null');
+  } catch (e) {
+    saved = null;
+  }
+  const provider = saved && CHAT_PROVIDERS[saved.provider] ? saved.provider : 'deepseek';
+  const defaults = CHAT_PROVIDERS[provider];
+  document.getElementById('chat-provider').value = provider;
+  document.getElementById('chat-api-key').value = (saved && typeof saved.apiKey === 'string') ? saved.apiKey : '';
+  // A saved base URL or model is the visitor's own choice and is kept as is.
+  document.getElementById('chat-base-url').value = (saved && saved.baseUrl) || defaults.baseUrl;
+  document.getElementById('chat-model').value = (saved && saved.model) || defaults.model;
+  renderChatProviderHint();
 }
 
 function scrollToChat() {
@@ -1652,6 +1786,7 @@ function scrollToChat() {
 }
 
 // ═══ INIT ═══
+syncThemeToggle();
 renderPersonaGrid();
 renderRecentExcerpts();
 renderJournalTabs();
@@ -1665,7 +1800,7 @@ if (flagOn('site.music_section')) {
 }
 if (flagOn('site.chat_personas')) {
   renderChatSidebar();
-  loadChatSettings();
+  initChatSettings();
 }
 if (flagOn('site.experiment_wheel')) {
   document.querySelectorAll('[data-flag="site.experiment_wheel"]').forEach(el => el.hidden = false);

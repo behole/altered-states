@@ -161,7 +161,9 @@
     }
     Array.prototype.forEach.call(document.querySelectorAll('#quiz-options .quiz-option'), function (el, i) {
       el.disabled = true;
-      if (Number(el.dataset.optionIndex) === pickedIndex) el.classList.add('quiz-option-picked-wrong');
+      // Only a miss is outlined red: on a right answer the picked option is
+      // the correct one, and this rule is declared after .quiz-option-correct.
+      if (Number(el.dataset.optionIndex) === pickedIndex && pickedId !== answer.correct) el.classList.add('quiz-option-picked-wrong');
     });
     var correctBtn = document.querySelector('#quiz-options .quiz-option[data-option-id="' + answer.correct + '"]');
     if (correctBtn) correctBtn.classList.add('quiz-option-correct');
