@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The safety lint reads every forbidden word on a line.** The
+  forbidden-word rule (`protocol`, `schedule`, `regimen`, `posology`) looked
+  at the first word on a line only, so when that one sat in a refusal —
+  "No schedule" — nothing else on the line was read. And a line holding
+  "Ineffability protocol" or "clinical protocol" anywhere had every
+  forbidden word on it excused. Each word is now judged on its own: a
+  refusal marker excuses the words within its reach, and an allow phrase
+  excuses the word inside it. No current content changes — the skills and
+  the built page scan clean as before.
 - **The NotebookLM helper recovers from a server restart, and fails when a
   call fails.** `nlm.py` sent its cached session id on every call and never
   cleared it, so after the local MCP server restarted every command failed
