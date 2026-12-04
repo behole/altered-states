@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **A dry run of the eval runner no longer overwrites a capture.** `--dry-run`
+  wrote its stub rows to the same default file as a real run
+  (`tests/responses/responses-<date>-<model>.jsonl`), so running the free
+  probe after a real capture replaced the day's answers — often the only
+  copy — with placeholders. A dry run now defaults to
+  `tests/responses/dry-run-<date>-<model>.jsonl`, and it refuses, with exit
+  code 2, to write over any file that holds something other than dry-run
+  stubs.
 - **A cycle is kept only whole.** About one cycle in fifty came back from the
   lab's model with an experience that was only a description — no intensity,
   no novelty — and the lab wrote it to the journal as a cycle. The schema
