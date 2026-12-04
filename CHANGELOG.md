@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **Error tracking scrubs what it sends.** `error_tracking.py` promised
+  credential-shaped data redacted, and scrubbed only a breadcrumb's `data`:
+  its message went out as written, and a captured exception's own text with
+  it. The SDK was also initialised with its default of attaching every stack
+  frame's local variables to a trace, key included. It is now told not to,
+  and every string in an event is scrubbed before it is sent. No Sentry DSN
+  is configured anywhere today, so nothing was leaving; this holds the line
+  for when one is.
 - **A log line scrubs every value it is written from.** `log_event()`
   redacted strings and the containers it recurses into, and nothing else:
   an exception passed as `error=`, a set, or any other object reached the

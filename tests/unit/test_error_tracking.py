@@ -103,6 +103,36 @@ class TestInitialisation:
         assert sdk.init_kwargs is not None
         assert sdk.init_kwargs["send_default_pii"] is False
 
+    def test_no_stack_frame_sends_its_local_variables(self, sdk: FakeSdk, settings: ErrorTrackingSettings) -> None:
+        """The SDK attaches every frame's locals to a trace by default. A frame
+        holding the key it is about to use would send it with the trace."""
+        init_error_tracking("svc", settings=settings, sdk=sdk)
+        assert sdk.init_kwargs is not None
+        assert sdk.init_kwargs["include_local_variables"] is False
+
+    def test_every_string_in_an_event_is_scrubbed_before_it_is_sent(
+        self, sdk: FakeSdk, settings: ErrorTrackingSettings
+    ) -> None:
+        """A captured exception's own message and a breadcrumb's text were sent
+        as they were: the helpers scrubbed only what they were handed."""
+        init_error_tracking("svc", settings=settings, sdk=sdk)
+        assert sdk.init_kwargs is not None
+        before_send = sdk.init_kwargs["before_send"]
+        event: dict[str, Any] = {
+            "exception": {"values": [{"type": "AuthenticationError", "value": "rejected key sk-0123456789abcdef"}]},
+            "breadcrumbs": {"values": [{"message": "Bearer abcdefghijklmnop", "data": {"attempt": 2}}]},
+            "tags": {"release": "v1"},
+        }
+
+        scrubbed = before_send(event, {})
+
+        written = json.dumps(scrubbed)
+        assert "0123456789abcdef" not in written
+        assert "abcdefghijklmnop" not in written
+        assert scrubbed["exception"]["values"][0]["value"] == f"rejected key {REDACTED}"
+        assert scrubbed["breadcrumbs"]["values"][0]["data"] == {"attempt": 2}
+        assert scrubbed["tags"] == {"release": "v1"}
+
     def test_missing_sdk_is_handled_gracefully(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(error_tracking, "_load_sdk", lambda: None)
         reset_state()
@@ -125,6 +155,12 @@ class TestBreadcrumbsAndCapture:
         init_error_tracking("svc", settings=settings, sdk=sdk)
         breadcrumb("http", "calling provider", {"api_key": "sk-should-not-leak"})
         assert "sk-should-not-leak" not in json.dumps(sdk.breadcrumbs[0])
+
+    def test_breadcrumb_redacts_its_message(self, sdk: FakeSdk, settings: ErrorTrackingSettings) -> None:
+        """Only the data was looked at; the message went out as written."""
+        init_error_tracking("svc", settings=settings, sdk=sdk)
+        breadcrumb("http", "provider rejected key sk-0123456789abcdef", {"count": 1})
+        assert sdk.breadcrumbs[0]["message"] == f"provider rejected key {REDACTED}"
 
     def test_breadcrumb_values_are_truncated(self, sdk: FakeSdk, settings: ErrorTrackingSettings) -> None:
         init_error_tracking("svc", settings=settings, sdk=sdk)

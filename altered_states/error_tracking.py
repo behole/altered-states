@@ -13,6 +13,10 @@ code path:
 * breadcrumbs for every observable step (build phase, outbound API call,
   journal write) with credential-shaped data redacted.
 
+Nothing else leaves unredacted either: the SDK is told not to attach a
+stack frame's local variables, and every string in an event it would send
+is scrubbed first.
+
 Usage:
     from error_tracking import init_error_tracking, capture_exception, breadcrumb
 
@@ -32,7 +36,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
-from altered_states.log_utils import current_trace_id, redact
+from altered_states.log_utils import current_trace_id, redact, redact_text
 
 INITIALIZED_STATE: dict[str, bool] = {"initialised": False}
 
@@ -122,6 +126,10 @@ def init_error_tracking(
         release=resolved.release,
         traces_sample_rate=resolved.traces_sample_rate,
         send_default_pii=False,
+        # Every frame's local variables go with a trace by default. A frame
+        # that holds the key it is about to use would send it.
+        include_local_variables=False,
+        before_send=scrub_event,
         attach_stacktrace=True,
         max_breadcrumbs=50,
     )
@@ -140,6 +148,28 @@ def _truncate(value: Any) -> Any:
     return value
 
 
+def _scrub(value: Any) -> Any:
+    """Every string in a payload, scrubbed; containers rebuilt around them."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, Mapping):
+        return {str(key): _scrub(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item) for item in value]
+    return value
+
+
+def scrub_event(event: dict[str, Any], _hint: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Redact every string in an event before it leaves the process.
+
+    The SDK applies this to each event it would send. The helpers below scrub
+    what they are handed; this is what covers whatever they did not look at —
+    an exception's own message, a breadcrumb's text, anything put in extra.
+    """
+    scrubbed = _scrub(event)
+    return scrubbed if isinstance(scrubbed, dict) else event
+
+
 def breadcrumb(category: str, message: str, data: Mapping[str, Any] | None = None) -> None:
     """Record one step. Redacts and truncates before it leaves the process."""
     if not INITIALIZED_STATE["initialised"]:
@@ -151,7 +181,7 @@ def breadcrumb(category: str, message: str, data: Mapping[str, Any] | None = Non
     trace_id = current_trace_id()
     if trace_id:
         payload["trace_id"] = trace_id
-    sdk.add_breadcrumb(category=category, message=message, level="info", data=payload)
+    sdk.add_breadcrumb(category=category, message=redact_text(message), level="info", data=payload)
 
 
 def set_user_context(user_id: str, **extra: str) -> None:
