@@ -66,6 +66,10 @@ _SECRET_VALUES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.IGNORECASE),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{8,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    # A private key, header to footer; or from the header to the end of the
+    # text when the block was cut off. The pull-request reviewer already
+    # treats this shape as a credential; the log line did not.
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.DOTALL),
 )
 
 # Trace ids are short, prefixed, and safe to log.
@@ -107,7 +111,13 @@ def _count_redaction(kind: str) -> None:
 
 
 def redact_value(key: str, value: Any) -> Any:
-    """Redact one field, recursing into the containers we actually emit."""
+    """Redact one field, recursing into the containers we actually emit.
+
+    Anything else that is not a JSON scalar reaches the line as its ``str()``
+    — that is what ``json.dumps(default=str)`` does downstream — so that
+    string is what is scrubbed. An exception passed as ``error=`` used to skip
+    the scrub entirely.
+    """
     if is_sensitive_key(key):
         _count_redaction("key")
         return REDACTED
@@ -117,7 +127,9 @@ def redact_value(key: str, value: Any) -> Any:
         return {str(k): redact_value(str(k), v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact_value(key, item) for item in value]
-    return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact_text(str(value))
 
 
 def redact(record: Mapping[str, Any]) -> dict[str, Any]:

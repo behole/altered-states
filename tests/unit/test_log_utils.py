@@ -57,6 +57,31 @@ class TestRedaction:
         assert redacted[0]["token"] == REDACTED
         assert redacted[1]["count"] == 1
 
+    def test_anything_else_is_scrubbed_as_the_text_it_is_written_as(self) -> None:
+        """Only strings and containers were scrubbed. Anything else — an
+        exception passed as ``error=``, a set, an object with a ``__str__`` —
+        reaches the log line as its ``str()``, and that was never looked at."""
+
+        class Rejected:
+            def __str__(self) -> str:
+                return "provider rejected key sk-0123456789abcdef0123456789abcdef"
+
+        key = "sk-0123456789abcdef0123456789abcdef"
+        error = RuntimeError(f"rejected key {key}")
+        scrubbed = [redact_value("error", error), redact_value("ids", {key}), redact_value("wrapped", Rejected())]
+
+        assert scrubbed == [f"rejected key {REDACTED}", str({REDACTED}), f"provider rejected key {REDACTED}"]
+
+    def test_scalars_keep_their_type(self) -> None:
+        assert [redact_value("x", v) for v in (None, True, 7, 1.5)] == [None, True, 7, 1.5]
+
+    def test_a_private_key_is_scrubbed_whole(self) -> None:
+        block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789\n-----END RSA PRIVATE KEY-----"
+
+        assert redact_text(f"loaded:\n{block}\nkept") == f"loaded:\n{REDACTED}\nkept"
+        # The header alone: the block was cut off, and so is everything after it.
+        assert redact_text("-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEow") == REDACTED
+
     @pytest.mark.parametrize(
         "value",
         [
@@ -157,6 +182,15 @@ class TestLogEvent:
         written = stream.getvalue()
         assert "sk-live-123456789" not in written
         assert "abcdef12345" not in written
+
+    def test_an_exception_passed_as_a_field_never_reaches_the_stream(self) -> None:
+        """The natural way to log a failure. The object went to the line as its
+        text, and only strings were ever looked at."""
+        stream = io.StringIO()
+        log_event("lab.cycle_failed", stream=stream, error=RuntimeError("rejected key sk-0123456789abcdef"))
+        written = stream.getvalue()
+        assert "0123456789abcdef" not in written
+        assert json.loads(written)["error"] == f"rejected key {REDACTED}"
 
     def test_log_timed_measures_a_duration(self) -> None:
         import time
