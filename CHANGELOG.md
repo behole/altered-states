@@ -21,6 +21,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the only copy of a character's history truncated. Each append is now written
   beside the file and swapped in; an interrupted one leaves the previous file
   whole and no temporary behind.
+- **The rebuild log is no longer written twice.** `bin/rebuild-and-deploy.sh`
+  logged its own messages with `tee` while the crontab line redirected its
+  output into the same file, so every line appeared twice. The script now
+  owns its log — stderr included — and its crontab line discards its output.
 - **The music section plays again.** Every one of the 30 songs was silent in
   production. Cloudflare Pages builds from the git commit, and the deploy
   copies of the audio (`site/music/*/*.mp3`) were git-ignored, so they were

@@ -67,16 +67,20 @@ class Repo:
     log: Path
     gh_log: Path
 
-    def run(self, build: str, *, gh_fails_on: str | None = None) -> tuple[int, str]:
-        """Run the script with `build` as the site builder's body."""
-        (self.clone / "build.sh").write_text("#!/bin/sh\n" + build + "\n")
-        env = {
+    def cron_env(self, *, gh_fails_on: str | None = None) -> dict[str, str]:
+        """What the script finds in its environment on the maintainer's cron."""
+        return {
             **_git_env(),
             "PATH": f"{self.shims}{os.pathsep}{os.environ['PATH']}",
             "SITE_REBUILD_LOG": str(self.log),
             "GH_LOG": str(self.gh_log),
             "GH_FAIL": gh_fails_on or "",
         }
+
+    def run(self, build: str, *, gh_fails_on: str | None = None) -> tuple[int, str]:
+        """Run the script with `build` as the site builder's body."""
+        (self.clone / "build.sh").write_text("#!/bin/sh\n" + build + "\n")
+        env = self.cron_env(gh_fails_on=gh_fails_on)
         completed = subprocess.run(
             ["bash", str(self.clone / "bin" / "rebuild-and-deploy.sh")],
             capture_output=True,
@@ -245,3 +249,45 @@ def test_the_build_runs_through_the_pinned_recipe() -> None:
     script = SCRIPT.read_text()
     assert "make build" in script
     assert "python3 build.py" not in script and "python build.py" not in script
+
+
+def test_discarding_the_output_writes_each_message_once_and_loses_nothing(repo: Repo) -> None:
+    """The crontab line sends the script's output to /dev/null, because the
+    script owns its log. It used to share that job with the line, and every
+    message was written twice."""
+    (repo.clone / "build.sh").write_text("#!/bin/sh\nexit 0\n")
+
+    completed = subprocess.run(
+        ["bash", str(repo.clone / "bin" / "rebuild-and-deploy.sh")],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=repo.cron_env(),
+        timeout=120,
+        check=False,
+    )
+
+    log = repo.log.read_text()
+    assert completed.returncode == 0, log
+    assert log.count("No site changes to push") == 1
+    assert sum(line.startswith("=== ") for line in log.splitlines()) == 1
+
+
+def test_what_a_tool_reports_on_stderr_lands_in_the_log(repo: Repo) -> None:
+    """Otherwise `>/dev/null 2>&1` on the crontab line would throw away the
+    reason a run died."""
+    (repo.shims / "git").write_text("#!/bin/sh\necho 'git: fake failure' >&2\nexit 1\n")
+    (repo.shims / "git").chmod(0o755)
+
+    completed = subprocess.run(
+        ["bash", str(repo.clone / "bin" / "rebuild-and-deploy.sh")],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=repo.cron_env(),
+        timeout=120,
+        check=False,
+    )
+
+    assert completed.returncode != 0
+    assert "git: fake failure" in repo.log.read_text()
+    assert completed.stderr == ""
