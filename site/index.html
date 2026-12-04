@@ -987,7 +987,7 @@
     height: 46px;
     border-radius: 10px;
     overflow: hidden;
-    border: 1px solid rgba(0, 0, 0, 0.12);
+    border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
     cursor: pointer;
   }
   .arc-track + .arc-track { margin-top: 6px; }
@@ -998,6 +998,17 @@
     min-width: 1px;
   }
   .arc-seg:hover, .arc-seg.arc-active { filter: brightness(1.18); outline: 2px solid rgba(0,0,0,0.25); outline-offset: -2px; }
+  /* One class per phase, spelled the way the script writes it. */
+  .arc-seg-onset { background: #4aa3df; }
+  .arc-seg-ascent { background: #35b37a; }
+  .arc-seg-peak { background: #e05666; }
+  .arc-seg-descent { background: #b48be0; }
+  .arc-seg-afterglow { background: #8a9299; }
+  .arc-seg-unbounded {
+    background: repeating-linear-gradient(45deg, #8a9299, #8a9299 6px, #a5adb5 6px, #a5adb5 12px);
+    /* Above the phases after it in the track, which start where it does. */
+    z-index: 1;
+  }
   .arc-seg-label {
     position: absolute;
     top: 50%;
@@ -1008,14 +1019,9 @@
     color: rgba(255, 255, 255, 0.92);
     white-space: nowrap;
     pointer-events: none;
-  }
-  .arc-seg.onset { background: #4aa3df; }
-  .arc-seg.ascent { background: #35b37a; }
-  .arc-seg.peak { background: #e05666; }
-  .arc-seg.descent { background: #b48be0; }
-  .arc-seg.afterglow { background: #8a9299; }
-  .arc-seg-unbounded {
-    background: repeating-linear-gradient(45deg, #8a9299, #8a9299 6px, #a5adb5 6px, #a5adb5 12px);
+    /* Above every segment, so a label wider than a sliver of a phase is not
+       painted over by the phase next to it. */
+    z-index: 2;
   }
   .arc-detail {
     margin-top: 14px;
@@ -1039,6 +1045,9 @@
   }
   var arcDetail = document.getElementById('arc-detail');
   var NEUTRAL = 'Hover or tap a phase to reveal its phenomenology summary.';
+  // The narrowest a phase is drawn, as a share of the track. An onset of a few
+  // seconds has to stay visible, and be something a pointer can hit.
+  var MIN_WIDTH_PCT = 0.8;
 
   function escHtml(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
@@ -1051,8 +1060,14 @@
     if (!tabs) return;
     tabs.innerHTML = arcPayload.substances.map(function (s) {
       return '<button class="exp-tab" id="arc-tab-' + escHtml(s.id) + '" data-substance-id="' + escHtml(s.id) +
-        '" onclick="showArc(\'' + escHtml(s.id) + '\')">' + escHtml(s.emoji) + ' ' + escHtml(s.name) + '</button>';
+        '">' + escHtml(s.emoji) + ' ' + escHtml(s.name) + '</button>';
     }).join('');
+    Array.prototype.forEach.call(tabs.querySelectorAll('.exp-tab'), function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        showArc(btn.getAttribute('data-substance-id'));
+      });
+    });
   }
 
   function renderArcPanel(substance) {
@@ -1064,26 +1079,35 @@
     var rows = ' <div class="arc-substance-name">' + escHtml(substance.emoji) + ' ' + escHtml(substance.name) +
       '</div> <div class="arc-duration-label">stated arc: ' + escHtml(arc.duration_label || '') +
       '</div> <div class="arc-track" data-total-min-seconds="' + arc.bounded_min_seconds + '" data-total-max-seconds="' + arc.bounded_max_seconds + '">';
-    arc.phases.forEach(function (p) {
+    var rightEdge = 0; // where the phase before this one ends, as a share of the track
+    arc.phases.forEach(function (p, index) {
       var segClass = 'arc-seg arc-seg-' + escHtml(p.name);
-      var isBounded = p.max_seconds !== null && p.min_seconds !== null;
       var label = escHtml(p.label || p.name);
-      if (isBounded) {
+      var opening = '<div class="' + segClass;
+      var described = '" role="button" tabindex="0" aria-label="' + escHtml(p.name) + ' phase" ' +
+        'data-phase="' + escHtml(p.name) + '" data-label="' + label + '"';
+      var nameTag = '<span class="arc-seg-label">' + escHtml(p.name) + '</span></div>';
+      if (p.max_seconds !== null && p.min_seconds !== null) {
         var dur = p.max_seconds - p.min_seconds;
         var leftPct = (p.min_seconds / scale * 100).toFixed(2);
-        var widthPct = Math.max(dur / scale * 100, 0.8).toFixed(2);
-        // The 0.8% floor only applies to visibility; proportional extents are
+        var widthPct = Math.max(dur / scale * 100, MIN_WIDTH_PCT).toFixed(2);
+        // The floor only applies to visibility; proportional extents are
         // exposed through the data attributes for verification.
-        rows += '<div class="' + segClass + '" role="button" tabindex="0" aria-label="' + escHtml(p.name) + ' phase" ' +
-          'data-phase="' + escHtml(p.name) + '" data-min-seconds="' + p.min_seconds + '" data-max-seconds="' + p.max_seconds +
-          '" data-label="' + label + '" data-bounded="true" style="left:' + leftPct + '%;width:' + widthPct + '%;">' +
-          '<span class="arc-seg-label">' + escHtml(p.name) + '</span></div>';
+        rows += opening + described + ' data-bounded="true" data-min-seconds="' + p.min_seconds + '" data-max-seconds="' + p.max_seconds +
+          '" style="left:' + leftPct + '%;width:' + widthPct + '%;">' + nameTag;
+        rightEdge = Math.max(0, Math.min(p.max_seconds / scale * 100, 100));
+      } else if (index === arc.phases.length - 1) {
+        // A last phase the skill leaves open ("days to weeks"): a hatched band
+        // over the end of the track, not part of the proportional scale.
+        rows += opening + ' arc-seg-unbounded' + described + ' data-bounded="false" style="left:92%;width:8%;">' + nameTag;
       } else {
-        // Unbounded ("days to weeks"): trailing hatched band, 8% width, not
-        // part of the proportional scale.
-        rows += '<div class="' + segClass + ' arc-seg-unbounded" role="button" tabindex="0" aria-label="' + escHtml(p.name) + ' phase" ' +
-          'data-phase="' + escHtml(p.name) + '" data-label="' + label + '" data-bounded="false" style="left:92%;width:8%;">' +
-          '<span class="arc-seg-label">' + escHtml(p.name) + '</span></div>';
+        // A phase the skill leaves open that is not last (ketamine states no
+        // ascent: its onset runs into its peak). It is marked where it falls,
+        // between the phases either side of it — as wide as the narrowest
+        // phase, so it covers almost none of the one that follows, and without
+        // a label, which would not fit. Hover, tap or focus reads what it is.
+        rows += opening + ' arc-seg-unbounded' + described + ' data-bounded="false" style="left:' +
+          Math.min(rightEdge, 100 - MIN_WIDTH_PCT).toFixed(2) + '%;width:' + MIN_WIDTH_PCT + '%;"></div>';
       }
     });
     rows += '</div>';
@@ -1096,7 +1120,41 @@
         segments[index].setAttribute('data-summary', phase.summary);
       }
     });
+    keepLabelsInside(content.querySelector('.arc-track'));
   }
+
+  // How far a label has to move to sit inside the track and clear of the one
+  // before it: right if positive, left if negative, nowhere if 0. ``reach`` is
+  // where the label before it ends, plus a gap; ``edge`` is the track's end.
+  function labelShift(left, right, reach, edge, pad) {
+    if (left < reach) return reach - left;
+    return right > edge - pad ? Math.max(edge - pad - right, reach - left) : 0;
+  }
+
+  // Phase names are centred on their phase, which holds until a phase is a
+  // sliver — an onset of seconds — and its label is the wider of the two: the
+  // track then clips it at its edge, and the next phase paints over it. The
+  // style block layers labels above the segments; this slides each one just
+  // far enough to stay inside the track and off its neighbour.
+  function keepLabelsInside(track) {
+    if (!track) return;
+    var box = track.getBoundingClientRect();
+    if (!box.width) return; // no layout to measure against
+    var pad = 3, reach = box.left + pad;
+    Array.prototype.forEach.call(track.querySelectorAll('.arc-seg-label'), function (label) {
+      label.style.marginLeft = '';
+      var span = label.getBoundingClientRect();
+      var shift = labelShift(span.left, span.right, reach, box.right, pad);
+      if (shift) label.style.marginLeft = shift + 'px';
+      reach = span.left + shift + span.width + pad;
+    });
+  }
+
+  // The track is as wide as the viewport makes it: a narrower or wider one
+  // moves the phases under labels that were placed for the old width.
+  window.addEventListener('resize', function () {
+    keepLabelsInside(document.querySelector('#arc-content .arc-track'));
+  });
 
   function showArcDetail(seg) {
     var panel = document.getElementById('arc-content');
@@ -1112,32 +1170,29 @@
       ' &mdash; ' + escHtml(summary);
   }
 
-  window.showArc = function (id) {
+  function showArc(id) {
     var substance = arcPayload.substances.find(function (s) { return s.id === id; });
     if (!substance) return;
-    document.querySelectorAll('.exp-tab[id^="arc-tab-"]').forEach(function (el) { el.classList.remove('active'); });
-    var tab = document.getElementById('arc-tab-' + id);
-    if (tab) tab.classList.add('active');
-    var content = document.createElement('div');
-    content.innerHTML = '';
+    Array.prototype.forEach.call(document.querySelectorAll('#arc-tabs .exp-tab'), function (el) {
+      el.classList.toggle('active', el.getAttribute('data-substance-id') === id);
+    });
     renderArcPanel(substance);
+    // The track is new, so the reading of the old one describes nothing on the page.
+    if (arcDetail) arcDetail.textContent = NEUTRAL;
     var panel = document.getElementById('arc-content');
-    if (panel) {
-      panel.querySelectorAll('.arc-seg').forEach(function (seg) {
-        seg.addEventListener('mouseenter', function () { showArcDetail(seg); });
-        seg.addEventListener('click', function () { showArcDetail(seg); });
-        seg.addEventListener('focus', function () { showArcDetail(seg); });
-      }
-      );
-    }
-  };
+    if (!panel) return;
+    Array.prototype.forEach.call(panel.querySelectorAll('.arc-seg'), function (seg) {
+      seg.addEventListener('mouseenter', function () { showArcDetail(seg); });
+      seg.addEventListener('click', function () { showArcDetail(seg); });
+      seg.addEventListener('focus', function () { showArcDetail(seg); });
+    });
+  }
 
   function renderArc() {
     renderArcTabs();
-    var first = arcPayload.substances[0];
-    if (arcPayload.substances.indexOf(arcPayload.substances.find(function (s) { return s.id === 'lsd'; })) !== -1) {
-      first = arcPayload.substances[arcPayload.substances.map(function (s) { return s.id; }).indexOf('lsd')];
-    }
+    // LSD opens the view when it is there: the arc most readers hold as the reference.
+    var ids = arcPayload.substances.map(function (s) { return s.id; });
+    var first = ids.indexOf('lsd') !== -1 ? arcPayload.substances[ids.indexOf('lsd')] : arcPayload.substances[0];
     if (first) showArc(first.id);
     else if (arcDetail) arcDetail.textContent = NEUTRAL;
   }
@@ -2396,7 +2451,8 @@ function showExperiment(index) {
   const exp = EXPERIMENTS[index];
   if (!exp) return;
   currentExp = index;
-  document.querySelectorAll('.exp-tab').forEach(t => {
+  // Only this view's own tabs: the dose-arc view's substance tabs share the class.
+  document.getElementById('exp-tabs').querySelectorAll('.exp-tab').forEach(t => {
     t.classList.toggle('active', parseInt(t.dataset.index) === index);
   });
   const container = document.getElementById('exp-content');

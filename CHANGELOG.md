@@ -8,6 +8,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The Dose Arcs view draws its phases.** The stylesheet coloured
+  `.arc-seg.onset` while the script wrote `arc-seg arc-seg-onset`, so no rule
+  ever matched: since the view shipped, every bounded phase was transparent
+  and the timeline was five labels over an empty strip. The track's outline
+  was a hard-coded black as well, invisible in the dark theme.
+- **An open phase that is not last is marked where it falls.** Ketamine's
+  skill states no ascent, so the build leaves that phase open. Every open
+  phase was drawn as the trailing band — after the afterglow — and then
+  hidden beneath it. One that is not last is now a narrow hatched marker
+  between its neighbours (hover, tap or focus reads what it is); an open last
+  phase, ibogaine's "days to weeks" afterglow, keeps its band.
+- **Phase names stay readable.** Where a phase is a sliver — an onset of
+  seconds — its label was wider than the phase, so the track clipped it at
+  its edge and the next phase painted over it; the view's default read "on".
+  Labels are layered above the segments and slid just inside the track and
+  off their neighbour, again when the track is resized.
+- **The selected substance stays highlighted.** The dose-arc tabs share the
+  experiments view's `exp-tab` class, and `showExperiment` toggled every such
+  tab in the document. It unhighlighted the arc's substance at start-up,
+  before anyone had chosen one, and again on every experiment switch. It now
+  toggles only its own. Switching substance also clears the detail panel that
+  the previous one left behind.
 - **A failed cycle no longer buries a character's journal.** A failed cycle
   leaves the character due, so a dead key or an empty balance failed it again
   on every run, and each of those appended a full "silence" entry — about 960

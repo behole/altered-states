@@ -280,7 +280,15 @@ const storage = makeStorage(storageMode, JSON.parse(seedJson || '{}'));
 const sandbox = {
   console,
   document,
-  window: { scrollTo() {}, matchMedia: () => ({ matches: false }) },
+  window: {
+    scrollTo() {},
+    matchMedia: () => ({ matches: false }),
+    // Page-level listeners, kept so a scenario can fire them (a resize).
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    listeners: {},
+  },
   localStorage: storage,
   Audio: AudioStub,
   fetch: fetchStub,
