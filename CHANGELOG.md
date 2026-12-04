@@ -16,7 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an entry, no longer crash on the ones already in the journals. The report
   also stops counting a silence as a cycle, lists a character's states in a
   fixed order, and counts a shared state by characters rather than calling
-  the count occurrences.
+  the count occurrences. Its sections and its ranking no longer follow the
+  order the directory happens to list its files in, which differs between
+  machines.
 - **The lab runs each character on its configured interval.** A cycle finishes
   a few seconds after the dispatcher tick that started it, and the tick one
   interval later arrives moments before that interval is up. Judged to the

@@ -26,7 +26,9 @@ def collect_insights(journals_path: Path) -> list[dict[str, Any]]:
     """Compute one insight record per character with enough journal history."""
     insights: list[dict[str, Any]] = []
 
-    for journal_file in journals_path.glob("*_journal.json"):
+    # A directory lists its files in no fixed order, and it differs between
+    # machines. A report read next to yesterday's needs one.
+    for journal_file in sorted(journals_path.glob("*_journal.json")):
         substance = journal_file.stem.replace("_journal", "")
 
         with open(journal_file) as f:
@@ -113,10 +115,12 @@ def cross_character_lines(insights: list[dict[str, Any]]) -> list[str]:
 
     # Each character's range holds each of its states once, so a count here
     # is the number of characters that know the state, not how often it came.
+    # Ties break on the name, so the order is not the order of the list.
     characters_per_state = Counter(state for insight in insights for state in insight["emotional_range"])
+    ranked = sorted(characters_per_state.items(), key=lambda item: (-item[1], item[0]))
 
     lines.append("Most Common Emotional States:")
-    for emotion, count in characters_per_state.most_common(TOP_EMOTIONS):
+    for emotion, count in ranked[:TOP_EMOTIONS]:
         lines.append(f"   {emotion}: {count} characters")
 
     lines.extend(["", "Development Observations:"])

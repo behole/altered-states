@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import cadence
 import characters
@@ -309,16 +309,18 @@ class TestExtractInsights:
         assert (insight["most_novel"], insight["novelty_score"]) == ("loud", 0.7)
         assert insight["recent_state"] == "calm"
 
+    @staticmethod
+    def _write_two_characters(tmp_path: Path) -> None:
+        """lsd knows 'awed' and 'calm'; dmt knows 'awed' and 'terror'."""
+        for substance, states in (("lsd", ["awed", "calm"]), ("dmt", ["awed", "terror"])):
+            entries = [entry(index, state, "d") for index, state in enumerate(states)]
+            write_journal(tmp_path / "journals", substance, entries)
+
     def test_shared_states_are_counted_by_character_not_by_cycle(self, tmp_path: Path) -> None:
         """A character's range holds each of its states once. Counting those
         and saying "occurrences" reported two for a state 1,300 cycles old."""
         module = load_script("extract-insights")
-        for substance, states in (("lsd", ["awed", "calm"]), ("dmt", ["awed", "terror"])):
-            write_journal(
-                tmp_path / "journals",
-                substance,
-                [entry(index, state, "d") for index, state in enumerate(states)],
-            )
+        self._write_two_characters(tmp_path)
 
         cross = module.cross_character_lines(module.collect_insights(tmp_path / "journals"))
 
@@ -328,6 +330,32 @@ class TestExtractInsights:
             "   calm: 1 characters",
             "   terror: 1 characters",
         ]
+
+    def test_the_report_does_not_follow_the_order_the_directory_lists(self, tmp_path: Path) -> None:
+        """A directory lists its files in a different order on every machine.
+        The sections came out in that order, and so did the states that tie."""
+        module = load_script("extract-insights")
+        self._write_two_characters(tmp_path)
+        journals = tmp_path / "journals"
+        listed_backwards = cast(
+            Path, SimpleNamespace(glob=lambda pattern: sorted(journals.glob(pattern), reverse=True))
+        )
+
+        insights = module.collect_insights(listed_backwards)
+
+        assert [insight["substance"] for insight in insights] == ["dmt", "lsd"]
+        heading = module.cross_character_lines(insights).index("Most Common Emotional States:")
+        ranked_as_listed = module.cross_character_lines(insights)[heading + 1 : heading + 4]
+        ranked_reversed = module.cross_character_lines(insights[::-1])[heading + 1 : heading + 4]
+        assert (
+            ranked_as_listed
+            == ranked_reversed
+            == [
+                "   awed: 2 characters",
+                "   calm: 1 characters",
+                "   terror: 1 characters",
+            ]
+        )
 
     def test_a_journal_of_nothing_but_silences_yields_no_insight(self, tmp_path: Path) -> None:
         module = load_script("extract-insights")
