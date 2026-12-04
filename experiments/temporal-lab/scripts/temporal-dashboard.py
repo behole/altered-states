@@ -22,6 +22,23 @@ def load_json(path: Any) -> Any:
         return json.load(f)
 
 
+def latest_lines(entry: dict[str, Any]) -> list[str]:
+    """The experience of a journal's last entry, as the dashboard shows it.
+
+    The entry a character starts with has no experience, and a few cycles come
+    back without their numbers; neither is a reason to show nothing else.
+    """
+    experience = entry.get("experience")
+    if not isinstance(experience, dict):
+        return []
+    lines = [f"   🎪 Latest: {experience.get('description', '')}"]
+    for label, key in (("🌡️  Intensity", "intensity"), ("🔍 Novelty", "novelty")):
+        value = experience.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            lines.append(f"   {label}: {value:.2f}")
+    return lines
+
+
 def main() -> None:
     """Display temporal experiment dashboard"""
     base_path = resolve_base_path()
@@ -59,10 +76,8 @@ def main() -> None:
         if journal_file.exists():
             journal: list[dict[str, Any]] = load_json(journal_file)
             if journal:
-                latest = journal[-1]
-                print(f"   🎪 Latest: {latest['experience']['description']}")
-                print(f"   🌡️  Intensity: {latest['experience']['intensity']:.2f}")
-                print(f"   🔍 Novelty: {latest['experience']['novelty']:.2f}")
+                for line in latest_lines(journal[-1]):
+                    print(line)
 
         print()
 

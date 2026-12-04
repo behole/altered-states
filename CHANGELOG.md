@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **A cycle is kept only whole.** About one cycle in fifty came back from the
+  lab's model with an experience that was only a description — no intensity,
+  no novelty — and the lab wrote it to the journal as a cycle. The schema
+  check now reaches the experience's own fields, and the call is made again.
+  The insights report and the dashboard, which read those numbers straight off
+  an entry, no longer crash on the ones already in the journals. The report
+  also stops counting a silence as a cycle, lists a character's states in a
+  fixed order, and counts a shared state by characters rather than calling
+  the count occurrences.
 - **The lab runs each character on its configured interval.** A cycle finishes
   a few seconds after the dispatcher tick that started it, and the tick one
   interval later arrives moments before that interval is up. Judged to the

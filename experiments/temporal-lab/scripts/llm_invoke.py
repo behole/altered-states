@@ -73,6 +73,10 @@ PROMPT_JSON_MODE = "prompt"
 
 # Every cycle must carry these keys before it is accepted.
 REQUIRED_CYCLE_KEYS = frozenset({"emotional_state", "clarity", "integration", "experience", "reflections", "questions"})
+# …and its experience must be whole. The charts and the reports are built on
+# the two numbers, and about one cycle in fifty comes back from the lab's
+# model with a description and nothing else. Such a cycle is retried, not kept.
+REQUIRED_EXPERIENCE_NUMBERS = ("intensity", "novelty")
 
 # Rough $/1M tokens for cost estimation. Update as pricing changes.
 # Input cost first, then output cost. Unknown models use a fallback.
@@ -212,16 +216,32 @@ Constraints:
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
 
-def _parse_json_response(text: str) -> dict[str, Any]:
-    """Strip common wrappers and parse. Raises on failure."""
+def _unwrapped(text: str) -> str:
+    """Strip common wrappers: code fences, and a sentence before the JSON."""
     cleaned = _FENCE_RE.sub("", text).strip()
     # Sometimes models prepend a sentence before the JSON; grab from first {.
     if not cleaned.startswith("{"):
         i = cleaned.find("{")
         if i >= 0:
             cleaned = cleaned[i:]
-    parsed: dict[str, Any] = json.loads(cleaned)
-    return parsed
+    return cleaned
+
+
+def _is_number(value: Any) -> bool:
+    """True for a JSON number. A bool is an int in Python; the schema asks for a number."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _missing_from_cycle(cycle: dict[str, Any]) -> set[str]:
+    """What a journal entry needs and this parsed cycle lacks."""
+    missing: set[str] = set(REQUIRED_CYCLE_KEYS - cycle.keys())
+    experience = cycle.get("experience")
+    if not isinstance(experience, dict):
+        return missing | {"experience"}
+    if not isinstance(experience.get("description"), str):
+        missing.add("experience.description")
+    missing.update(f"experience.{key}" for key in REQUIRED_EXPERIENCE_NUMBERS if not _is_number(experience.get(key)))
+    return missing
 
 
 def _parse_and_validate(text: str) -> tuple[Cycle | None, str]:
@@ -230,12 +250,14 @@ def _parse_and_validate(text: str) -> tuple[Cycle | None, str]:
     Returns `(cycle, "")` on success or `(None, problem)` on failure.
     """
     try:
-        parsed = _parse_json_response(text)
+        parsed: Any = json.loads(_unwrapped(text))
     except json.JSONDecodeError as e:
         return None, f"JSON parse failure: {e}"
-    missing = REQUIRED_CYCLE_KEYS - set(parsed.keys())
+    if not isinstance(parsed, dict):
+        return None, f"JSON parse failure: the response is a {type(parsed).__name__}, not an object"
+    missing = _missing_from_cycle(parsed)
     if missing:
-        return None, f"missing keys: {missing}"
+        return None, f"missing keys: {sorted(missing)}"
     return cast(Cycle, parsed), ""
 
 
