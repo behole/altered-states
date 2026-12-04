@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The NotebookLM helper recovers from a server restart, and fails when a
+  call fails.** `nlm.py` sent its cached session id on every call and never
+  cleared it, so after the local MCP server restarted every command failed
+  until `bin/.nlm-session` was deleted by hand. A 404 now starts a new
+  session and makes the call once more. And a command exits 1 when the
+  server answers with an error or a tool reports a failure, and when the
+  server is not there at all (one line, not a traceback). Each used to exit 0.
 - **The pull-request reviewer sees binary files.** `review_pr.py` registered
   a changed file only at its `+++` line, and git writes none for a binary
   file: one `Binary files … differ` line instead. A deleted track — audio is

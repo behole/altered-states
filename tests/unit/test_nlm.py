@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import email.message
 import json
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +63,68 @@ class TestSessionState:
     def test_unreadable_state_file_is_treated_as_absent(self, isolated_state: Path) -> None:
         isolated_state.mkdir(parents=True)  # a directory cannot be read as a file
         assert nlm._load_sid() is None
+
+
+def http_error(status: int) -> urllib.error.HTTPError:
+    """What urlopen raises when the server answers with this status."""
+    return urllib.error.HTTPError(nlm.BASE, status, "refused", email.message.Message(), None)
+
+
+def refusing(status: int) -> Any:
+    """A server that answers every request with this status."""
+
+    def fake_urlopen(request: Any, timeout: int = 0) -> FakeResponse:
+        raise http_error(status)
+
+    return fake_urlopen
+
+
+class TestASessionTheServerLetGoOf:
+    def test_a_forgotten_session_is_replaced_and_the_call_made_again(
+        self, monkeypatch: pytest.MonkeyPatch, isolated_state: Path
+    ) -> None:
+        """The server restarted, and it answers 404 to the session it no longer
+        holds. That stale id went out on every call, and every call failed,
+        until the state file was deleted by hand."""
+        nlm._save_sid("stale-sid")
+        sent: list[Any] = []
+
+        def fake_urlopen(request: Any, timeout: int = 0) -> FakeResponse:
+            sent.append(request)
+            sid = request.headers.get("Mcp-session-id")
+            if sid == "stale-sid":
+                raise http_error(404)
+            if sid is None:  # the new session being asked for
+                return FakeResponse(SSE_RESULT, {"Mcp-Session-Id": "fresh-sid"})
+            return FakeResponse(SSE_RESULT)
+
+        monkeypatch.setattr("nlm.urllib.request.urlopen", fake_urlopen)
+
+        assert nlm.call("tools/list", {"cursor": "x"}) == {"ok": True}
+
+        assert [(json.loads(r.data)["method"], r.headers.get("Mcp-session-id")) for r in sent] == [
+            ("tools/list", "stale-sid"),
+            ("initialize", None),
+            ("tools/list", "fresh-sid"),
+        ]
+        assert isolated_state.read_text() == "fresh-sid"
+
+    def test_a_404_is_raised_when_no_session_was_sent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("nlm.urllib.request.urlopen", refusing(404))
+
+        with pytest.raises(urllib.error.HTTPError):
+            nlm.call("tools/list")
+
+    def test_another_status_leaves_the_cached_session_alone(
+        self, monkeypatch: pytest.MonkeyPatch, isolated_state: Path
+    ) -> None:
+        nlm._save_sid("cached-sid")
+        monkeypatch.setattr("nlm.urllib.request.urlopen", refusing(500))
+
+        with pytest.raises(urllib.error.HTTPError):
+            nlm.call("tools/list")
+
+        assert isolated_state.read_text() == "cached-sid"
 
 
 class TestRequestBuilding:
@@ -142,6 +206,42 @@ class TestCommands:
     def test_unknown_command_prints_usage_and_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert nlm.main(["nlm.py", "nope"]) == 1
         assert "Usage:" in capsys.readouterr().out
+
+    def test_an_error_from_the_server_exits_one(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Every command exited 0, so nothing calling this helper could tell
+        a call that failed from one that was made."""
+        body = 'data: {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "nope"}}\n'
+        install(monkeypatch, FakeResponse(body))
+
+        assert nlm.main(["nlm.py", "list"]) == 1
+        assert nlm.main(["nlm.py", "tools"]) == 1
+        assert "nope" in capsys.readouterr().err
+
+    def test_a_tool_that_failed_exits_one(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A tool reports its own failure in the content, with isError set."""
+        failed = 'data: {"result": {"content": [{"type": "text", "text": "notebook not found"}], "isError": true}}\n'
+        install(monkeypatch, FakeResponse(failed))
+
+        assert nlm.main(["nlm.py", "info", "nb-1"]) == 1
+        assert "notebook not found" in capsys.readouterr().out
+
+    def test_a_server_that_is_not_there_exits_one_with_a_line_not_a_traceback(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def refused(request: Any, timeout: int = 0) -> FakeResponse:
+            raise urllib.error.URLError("[Errno 61] Connection refused")
+
+        monkeypatch.setattr("nlm.urllib.request.urlopen", refused)
+
+        assert nlm.main(["nlm.py", "list"]) == 1
+
+        err = capsys.readouterr().err
+        assert "Connection refused" in err
+        assert "Traceback" not in err
 
     def test_tools_lists_each_name_and_truncates_descriptions(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
