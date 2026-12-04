@@ -140,6 +140,55 @@ class TestExplicitOverridesStillWin:
         assert fake_openai.kwargs["api_key"] == "gsk-fake-explicit-override"
 
 
+class TestAKeyGoesOnlyToItsOwnProvider:
+    """The endpoint decides which key is read. Ranking the variables by name
+    sent the DeepSeek key to OpenRouter whenever both keys were set and
+    LLM_BASE_URL named OpenRouter: a credential given away."""
+
+    def test_an_openrouter_endpoint_never_receives_the_deepseek_key(
+        self, monkeypatch: pytest.MonkeyPatch, fake_openai: Any
+    ) -> None:
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_SENTINEL)
+        monkeypatch.setenv("OPENROUTER_API_KEY", OPENROUTER_SENTINEL)
+
+        llm_invoke._make_client(OPENROUTER_URL)
+
+        assert fake_openai.kwargs["api_key"] == OPENROUTER_SENTINEL
+
+    def test_a_deepseek_endpoint_without_a_deepseek_key_refuses_rather_than_borrows(
+        self, monkeypatch: pytest.MonkeyPatch, fake_openai: type
+    ) -> None:
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("OPENROUTER_API_KEY", OPENROUTER_SENTINEL)
+
+        with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+            llm_invoke._make_client(DEEPSEEK_URL)
+
+    def test_another_endpoint_takes_only_an_explicit_key(
+        self, monkeypatch: pytest.MonkeyPatch, fake_openai: Any
+    ) -> None:
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_SENTINEL)
+        groq = "https://api.groq.com/openai/v1"
+
+        with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+            llm_invoke._make_client(groq)
+
+        monkeypatch.setenv("LLM_API_KEY", "gsk-fake-explicit-override")
+        llm_invoke._make_client(groq)
+        assert fake_openai.kwargs["api_key"] == "gsk-fake-explicit-override"
+
+    def test_a_host_that_merely_contains_the_providers_name_is_not_that_provider(
+        self, monkeypatch: pytest.MonkeyPatch, fake_openai: type
+    ) -> None:
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_SENTINEL)
+
+        with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+            llm_invoke._make_client("https://api.deepseek.com.example.org/v1")
+
+
 class TestDocumentedFallback:
     """Without a DeepSeek key the documented OpenRouter fallback still works."""
 

@@ -29,6 +29,12 @@ TEMPORAL_LAB_MODEL. Key resolution is DeepSeek-first on every surface:
      shape alone does not reroute); set LLM_BASE_URL explicitly for a
      deliberate OpenRouter run.
 
+A key only ever goes to the provider that issued it (_provider_key): the
+endpoint decides which of DEEPSEEK_API_KEY / OPENROUTER_API_KEY is read, and
+any other endpoint (Groq, a local server) takes LLM_API_KEY alone. A
+deliberate OpenRouter run therefore needs an OpenRouter key too — the
+DeepSeek key is never sent there.
+
 Keys load from the repo-root `.env` first (the project convention), falling
 back to `experiments/temporal-lab/.env`; both use override=True, so the
 loaded file beats ambient shell vars deterministically.
@@ -41,6 +47,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, TypedDict, cast
+from urllib.parse import urlparse
 
 from characters import CharacterProfile
 from logger import CallRecord, log_call
@@ -306,18 +313,40 @@ def _make_client(base_url: str) -> Any:
     except ImportError as e:
         raise RuntimeError("openai SDK not installed. Run: pip install -r requirements.txt") from e
 
-    # Priority mirrors the module docstring: explicit override first, then the
-    # sanctioned default (DeepSeek), then the legacy OpenRouter fallback. An
-    # ambient OPENROUTER_API_KEY therefore never outranks DEEPSEEK_API_KEY.
-    api_key = (
-        os.environ.get("LLM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
-    )
+    # An explicit key always wins. Otherwise the endpoint decides which key is
+    # read, so one is never sent to a provider it was not issued by.
+    api_key = os.environ.get("LLM_API_KEY") or _provider_key(base_url)
     if not api_key:
-        raise RuntimeError(
-            "No API key set. Set DEEPSEEK_API_KEY (or LLM_API_KEY / OPENROUTER_API_KEY) — see .env.example."
-        )
+        wanted = _PROVIDER_KEY_VARS.get(_endpoint_provider(base_url) or "", "LLM_API_KEY")
+        raise RuntimeError(f"No API key for {base_url}. Set {wanted} — see .env.example.")
 
     return OpenAI(base_url=base_url, api_key=api_key)
+
+
+# The two providers that have a key variable of their own.
+_PROVIDER_KEY_VARS = {"openrouter.ai": "OPENROUTER_API_KEY", "deepseek.com": "DEEPSEEK_API_KEY"}
+
+
+def _endpoint_provider(base_url: str) -> str | None:
+    """Which of the providers in ``_PROVIDER_KEY_VARS`` an endpoint is, if any."""
+    host = (urlparse(base_url).hostname or "").lower()
+    for provider in _PROVIDER_KEY_VARS:
+        if host == provider or host.endswith("." + provider):
+            return provider
+    return None
+
+
+def _provider_key(base_url: str) -> str | None:
+    """The key issued by the provider an endpoint belongs to — never another
+    provider's.
+
+    Ranking the variables by name instead handed the DeepSeek key to
+    OpenRouter whenever both keys were set and LLM_BASE_URL named OpenRouter:
+    a credential given away. An endpoint that is neither provider takes only
+    the explicit LLM_API_KEY.
+    """
+    provider = _endpoint_provider(base_url)
+    return os.environ.get(_PROVIDER_KEY_VARS[provider]) if provider else None
 
 
 def _completion_kwargs(model: str, messages: list[dict[str, str]], json_mode: str) -> dict[str, Any]:

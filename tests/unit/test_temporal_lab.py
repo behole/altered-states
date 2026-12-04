@@ -110,6 +110,38 @@ class TestCadence:
         last = (now - timedelta(minutes=60)).isoformat()
         assert cadence.is_due({"substance": "dmt", "last_cycle": last}, now) is True
 
+    def test_a_cycle_that_finished_after_its_tick_is_due_on_the_tick_one_interval_later(self) -> None:
+        """The dispatcher's tick lands at :00 and a cycle finishes some seconds
+        after the tick that started it. Judged to the second, the interval was
+        never quite up at the next one: every character slipped a slot on every
+        cycle, and the hourly ones ran every 75 minutes."""
+        finished = datetime(2026, 12, 4, 21, 0, 7)
+        tick = datetime(2026, 12, 4, 22, 0, 0)
+        character = {"substance": "dmt", "last_cycle": finished.isoformat()}
+        assert cadence.is_due(character, tick) is True
+        assert cadence.is_due(character, tick - timedelta(minutes=15)) is False
+
+    @pytest.mark.parametrize("substance", ["dmt", "ketamine", "psilocybin", "lsd", "ibogaine"])
+    def test_a_character_runs_on_the_tick_its_interval_lands_on(self, substance: str) -> None:
+        """Every interval in the table is a whole number of dispatcher slots:
+        one interval after the slot it ran in is a tick, and the one before
+        it is not."""
+        ran = datetime(2026, 12, 3, 21, 0, 21)
+        due_on = ran.replace(second=0) + timedelta(minutes=cadence.cycle_minutes(substance))
+        character = {"substance": substance, "last_cycle": ran.isoformat()}
+        assert cadence.is_due(character, due_on) is True
+        assert cadence.is_due(character, due_on - timedelta(minutes=15)) is False
+
+    def test_a_slow_cycle_counts_for_the_slot_it_finished_in(self) -> None:
+        """One that ran past the next tick belongs to that later slot: it comes
+        back neither early nor twice."""
+        tick = datetime(2026, 12, 4, 22, 0, 0)
+        inside = {"substance": "dmt", "last_cycle": datetime(2026, 12, 4, 21, 14, 30).isoformat()}
+        past = {"substance": "dmt", "last_cycle": datetime(2026, 12, 4, 21, 15, 2).isoformat()}
+        assert cadence.is_due(inside, tick) is True
+        assert cadence.is_due(past, tick) is False
+        assert cadence.is_due(past, tick + timedelta(minutes=15)) is True
+
     def test_unknown_substance_uses_the_default_interval(self) -> None:
         assert cadence.cycle_minutes("unknown") == cadence.DEFAULT_CYCLE_MINUTES
 
@@ -342,6 +374,27 @@ class TestASilenceIsRecordedOnce:
         assert self._run(lab, state, ["fail"]) == [False]
 
         assert [bool(entry.get("error")) for entry in self._journal(lab)] == [True]
+
+    def test_a_key_quoted_in_the_error_is_masked_in_the_log_line_and_the_journal(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A provider's error can quote the key it rejected. The failure line
+        goes straight to the cron log, and the silence entry outlives the
+        outage; neither may carry the key."""
+        lab, state = self._lab(lab_root, monkeypatch)
+
+        def refuse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("Error code: 401 - Incorrect API key provided: sk-fake-quoted-by-provider")
+
+        monkeypatch.setattr(temporal_init, "generate_cycle", refuse)
+
+        assert self._run(lab, state, ["fail"]) == [False]
+
+        masked = "Error code: 401 - Incorrect API key provided: ***REDACTED***"
+        printed = capsys.readouterr().out
+        assert f"❌ Cycle failed for lsd: {masked}" in printed
+        assert "sk-fake-quoted-by-provider" not in printed
+        assert self._journal(lab)[-1]["error"] == masked
 
 
 class TestJournalWritesAreAtomic:

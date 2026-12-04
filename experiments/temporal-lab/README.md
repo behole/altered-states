@@ -68,9 +68,14 @@ Cycle frequency loosely mirrors the *narrative spacing between trips* — not th
 
 Daily cycle volume: ~99 calls. Every option below handles that; the free
 ones cost $0. See `.env.example` for ready-to-use provider blocks.
+
+A character is due on a dispatcher tick, not on a second: the interval counts
+from the 15-minute slot its last cycle ran in, so with the dispatcher on its
+schedule an hourly character runs at :00 every hour.
+
 ## Cron
 
-Run the dispatcher every 15 min. The dispatcher decides which characters are actually due.
+Run the dispatcher every 15 min, and keep `cadence.DISPATCH_SLOT_MINUTES` equal to that: the dispatcher decides which characters are actually due by the slot they last ran in.
 
 ```bash
 # Use the interpreter you installed the deps into (step 1 of Setup) — not
@@ -106,7 +111,10 @@ root file is absent. Legacy `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` /
 `LLM_BASE_URL` is unset — DeepSeek-first: when `DEEPSEEK_API_KEY` is set an
 ambient `OPENROUTER_API_KEY` never reroutes the lab to OpenRouter (OpenRouter
 is the fallback only when no DeepSeek key exists, or for an OpenRouter-shaped
-model slug, and explicit `LLM_BASE_URL`/`LLM_API_KEY` always win).
+model slug, and explicit `LLM_BASE_URL`/`LLM_API_KEY` always win). A key is
+only ever sent to the provider that issued it: the endpoint decides whether
+`DEEPSEEK_API_KEY` or `OPENROUTER_API_KEY` is read, and any other endpoint
+(Groq, Google AI Studio, a local server) takes `LLM_API_KEY` alone.
 `LLM_JSON_MODE` toggles native `response_format` (default) vs.
 instruction-only JSON; a 400 on `response_format` auto-retries in prompt
 mode.
