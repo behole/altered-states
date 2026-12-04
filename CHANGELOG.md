@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The watcher keeps a change that arrives just after a rebuild, and its
+  one-shot build fails when the build does.** A change that reached
+  `watch.py` within three seconds of a rebuild was noted and then dropped:
+  the snapshot moved on with no rebuild, and the page served the old state
+  until some other file changed. It is now built on the next poll. And
+  `python3 watch.py --build` exits 1 when the build fails; it exited 0
+  whatever the build did.
 - **Documented commands run without any key in their environment.** The
   AGENTS.md checker strips every provider key, token and secret from the
   environment of the commands it executes. Its list named two keys nothing

@@ -64,6 +64,33 @@ class TestServeOnlyLoop:
         assert calls["build"] == [1]
         assert calls["deploy"] == [1]
 
+    def test_a_change_inside_the_debounce_window_is_built_once_the_window_passes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A change that arrived within MIN_INTERVAL of a build was noted and
+        then dropped: the snapshot moved on with no rebuild, and the page
+        served the old state until some other file changed."""
+        calls = _patch_watcher(monkeypatch)
+        snapshots = iter([{}, {"a.json": 1.0}, {"a.json": 1.0}, {"a.json": 1.0}])
+        # The initial build, the change one second after it, and the next poll
+        # three seconds later.
+        clock = iter([100.0, 101.0, 104.0, 110.0])
+        polls: list[int] = []
+
+        def sleep_until_the_third_poll(_seconds: float) -> None:
+            polls.append(1)
+            if len(polls) > 2:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(watch, "get_snapshot", lambda: next(snapshots))
+        monkeypatch.setattr(time, "time", lambda: next(clock))
+        monkeypatch.setattr(time, "sleep", sleep_until_the_third_poll)
+
+        # The third poll's sleep is the interrupt the loop stops on.
+        watch.watch_loop(serve_only=True)
+
+        assert calls["build"] == [1, 1]  # the initial build, and the deferred change
+
 
 class TestFlagSurface:
     def test_help_lists_serve_only_without_starting_the_server(
@@ -87,20 +114,24 @@ class TestFlagSurface:
     def test_main_splits_flags(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """--serve-only reaches watch_loop; default path keeps deploy semantics."""
         seen: list[bool] = []
+        served: list[int] = []
         calls = _patch_watcher(monkeypatch)
 
         def fake_watch_loop(serve_only: bool = False) -> None:
             seen.append(serve_only)
             raise KeyboardInterrupt
 
-        class _Boom:
+        class _StandIn:
+            """The server thread starts before the loop does, so serving is
+            asked for on every run; it needs to do nothing and say so."""
+
             def __init__(self, *_a: object, **_k: object) -> None:
                 pass
 
             def serve_forever(self) -> None:
-                raise AssertionError("flag-parsing test must not serve after the loop returns")
+                served.append(1)
 
-        monkeypatch.setattr(watch, "make_server", lambda _port: _Boom())
+        monkeypatch.setattr(watch, "make_server", lambda _port: _StandIn())
         monkeypatch.setattr(watch, "watch_loop", fake_watch_loop)
 
         for argv, expect in ((["watch.py", "--serve-only"], True), (["watch.py"], False)):
@@ -110,6 +141,7 @@ class TestFlagSurface:
             assert seen[-1] is expect
 
         assert calls["deploy"] == []  # no deploy in a single --build-free iteration
+        assert served == [1, 1]  # asked to serve once per run of main
 
     def test_build_flag_builds_without_deploying_or_serving(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """`--build` is documented as a one-shot build only. It used to call
@@ -123,9 +155,22 @@ class TestFlagSurface:
         monkeypatch.setattr(watch, "watch_loop", must_not_run)
         monkeypatch.setattr(sys, "argv", ["watch.py", "--build"])
 
-        watch.main()
+        with pytest.raises(SystemExit) as stopped:
+            watch.main()
 
+        assert stopped.value.code == 0
         assert calls == {"build": [1], "deploy": []}
+
+    def test_build_flag_exits_non_zero_when_the_build_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A one-shot build that failed exited 0, so whatever ran it went on
+        to its next step as if the page had been rebuilt."""
+        monkeypatch.setattr(watch, "build", lambda: False)
+        monkeypatch.setattr(sys, "argv", ["watch.py", "--build"])
+
+        with pytest.raises(SystemExit) as stopped:
+            watch.main()
+
+        assert stopped.value.code == 1
 
 
 class TestFlagParsingHelpers:
