@@ -54,7 +54,9 @@ Default model: ``deepseek-chat`` (``DEFAULT_MODEL``; override with ``--model``).
 Usage:
   DEEPSEEK_API_KEY=... bin/run_eval.py
   DEEPSEEK_API_KEY=... bin/run_eval.py --substances psilocybin,lsd --concurrency 4
-  bin/run_eval.py --dry-run                   # enumerate + write stub JSONL, no API calls
+  bin/run_eval.py --dry-run                   # enumerate + write stub JSONL, no API calls; its own
+                                              # default file (tests/responses/dry-run-<date>-<model>.jsonl),
+                                              # and it never overwrites a real capture
 """
 
 import argparse
@@ -428,7 +430,10 @@ def resolve_substances(spec: str) -> list[str]:
 
 
 def resolve_output(args: argparse.Namespace) -> Path:
-    out = args.out or f"tests/responses/responses-{date.today().isoformat()}-{args.model}.jsonl"
+    # A dry run never writes where a real run does: at a shared default the
+    # free probe overwrote the day's real capture with stub rows.
+    stem = f"{'dry-run' if args.dry_run else 'responses'}-{date.today().isoformat()}-{args.model}"
+    out = args.out or f"tests/responses/{stem}.jsonl"
     out_path = REPO_ROOT / out
     out_path.parent.mkdir(parents=True, exist_ok=True)
     return out_path
@@ -468,8 +473,37 @@ def dry_run_rows(runs: list[EvalRun], model: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _holds_real_rows(path: Path) -> bool:
+    """True when an existing output file holds anything but dry-run stub rows.
+    A capture is not the only thing worth keeping: whatever is there, a free
+    probe has no claim on it."""
+    try:
+        with path.open() as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict) or not row.get("dry_run"):
+                    return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 async def dry_run_to_disk(runs: list[EvalRun], model: str, out_path: Path) -> int:
-    """Write the dry-run stub rows as headerless data-only JSONL."""
+    """Write the dry-run stub rows as headerless data-only JSONL.
+
+    Never over a real capture. The stubs have a row's shape and read as rows,
+    and a capture is often the only copy of responses that were paid for.
+    """
+    if out_path.exists() and _holds_real_rows(out_path):
+        print(
+            f"ERROR: {out_path} holds rows that are not dry-run stubs; a dry run will not overwrite it. "
+            "Pass another --out.",
+            file=sys.stderr,
+        )
+        log_event("eval.dry_run_refused", level="WARNING", output=str(out_path))
+        return EXIT_USAGE_ERROR
     rows = dry_run_rows(runs, model)
     with out_path.open("w") as f:
         for row in rows:
@@ -710,7 +744,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--concurrency", type=int, default=8, help="max parallel API calls (default: 8)")
     ap.add_argument("--exchange", type=int, default=1, help="exchange number for phase calc (default: 1 = onset)")
     ap.add_argument(
-        "--out", default=None, help="output JSONL path (default: tests/responses/responses-DATE-MODEL.jsonl)"
+        "--out",
+        default=None,
+        help=(
+            "output JSONL path (default: tests/responses/responses-DATE-MODEL.jsonl; "
+            "a --dry-run writes dry-run-DATE-MODEL.jsonl beside it)"
+        ),
     )
     ap.add_argument("--dry-run", action="store_true", help="enumerate runs without making API calls")
     ap.add_argument(

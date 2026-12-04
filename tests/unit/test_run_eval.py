@@ -575,6 +575,62 @@ class TestDryRunRows:
         assert row["dry_run"] is True
         assert row["response"].startswith("[DRY-RUN STUB]")
 
+    def test_a_dry_run_does_not_write_over_a_capture(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        """The stubs have a row's shape and read as rows. A capture is often the
+        only copy of answers that were paid for."""
+        out_path = tmp_path / "capture.jsonl"
+        capture = json.dumps({"substance": "lsd", "prompt": "p", "response": "a real answer"}) + "\n"
+        out_path.write_text(capture)
+
+        ret = run_async(run_eval.dry_run_to_disk([a_run("lsd")], "deepseek-chat", out_path))
+
+        assert ret == 2
+        assert out_path.read_text() == capture
+        assert "will not overwrite" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            "this is not a run at all\n",
+            json.dumps(["not", "a", "row"]) + "\n",
+            json.dumps({"substance": "lsd"}) + "\n\n",
+        ],
+    )
+    def test_anything_but_stub_rows_is_left_alone(self, tmp_path: Path, existing: str) -> None:
+        """A capture is not the only thing worth keeping: a free probe has no
+        claim on whatever is already at its output path."""
+        out_path = tmp_path / "out.jsonl"
+        out_path.write_text(existing)
+
+        ret = run_async(run_eval.dry_run_to_disk([a_run("lsd")], "deepseek-chat", out_path))
+
+        assert ret == 2
+        assert out_path.read_text() == existing
+
+    def test_a_path_that_cannot_be_read_is_left_alone(self, tmp_path: Path) -> None:
+        out_path = tmp_path / "out.jsonl"
+        out_path.mkdir()
+
+        assert run_async(run_eval.dry_run_to_disk([a_run("lsd")], "deepseek-chat", out_path)) == 2
+        assert out_path.is_dir()
+
+    def test_an_earlier_dry_runs_stubs_are_written_again(self, tmp_path: Path) -> None:
+        """A dry run's own output is the one thing it may replace."""
+        out_path = tmp_path / "out.jsonl"
+        assert run_async(run_eval.dry_run_to_disk([a_run("lsd")], "deepseek-chat", out_path)) == 0
+
+        assert run_async(run_eval.dry_run_to_disk([a_run("mdma")], "deepseek-chat", out_path)) == 0
+
+        rows = [json.loads(line) for line in out_path.read_text().splitlines()]
+        assert [row["substance"] for row in rows] == ["mdma"]
+
+    def test_an_empty_file_holds_nothing_to_keep(self, tmp_path: Path) -> None:
+        out_path = tmp_path / "empty.jsonl"
+        out_path.write_text("")
+
+        assert run_async(run_eval.dry_run_to_disk([a_run("lsd")], "deepseek-chat", out_path)) == 0
+        assert out_path.read_text().startswith("{")
+
 
 class TestCli:
     def _parse(self, *argv: str) -> argparse.Namespace:
@@ -690,6 +746,29 @@ class TestCli:
         path = run_eval.resolve_output(self._parse())
         assert path.parent == run_eval.REPO_ROOT / "tests" / "responses"
         assert "deepseek-chat" in path.name
+
+    def test_a_dry_run_writes_to_a_file_of_its_own(self) -> None:
+        """Both defaulted to tests/responses/responses-DATE-MODEL.jsonl, so the
+        free probe replaced the day's capture with stub rows."""
+        real = run_eval.resolve_output(self._parse())
+        dry = run_eval.resolve_output(self._parse("--dry-run"))
+
+        assert dry.parent == real.parent
+        assert dry.name.removeprefix("dry-run-") == real.name.removeprefix("responses-")
+        assert dry.name.startswith("dry-run-") and real.name.startswith("responses-")
+
+    def test_a_dry_run_named_at_a_capture_leaves_it_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out_path = tmp_path / "capture.jsonl"
+        capture = json.dumps({"substance": "lsd", "prompt": "p", "response": "a real answer"}) + "\n"
+        out_path.write_text(capture)
+        monkeypatch.setattr(run_eval, "make_client", TestCli._boom_client)
+
+        args = self._parse("--dry-run", "--substances", "lsd", "--out", str(out_path))
+
+        assert run_async(run_eval.main_async(args)) == 2
+        assert out_path.read_text() == capture
 
     def test_explicit_output_path_is_used(self) -> None:
         args = self._parse("--out", "output/evals/run-b.jsonl")
