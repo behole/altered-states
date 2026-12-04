@@ -1,7 +1,8 @@
-"""Behavioural tests for the page script in site/index.template.html.
+"""Behavioural tests for the page script in site/index.template.html, and for
+the section scripts that carry their own (the quiz, the dose-arc view).
 
-The page's JavaScript has no build step: the template's inline script is what
-runs in the browser. These tests run that exact script — its data placeholders
+The page's JavaScript has no build step: the templates' inline scripts are what
+run in the browser. These tests run that exact code — its data placeholders
 filled from fixtures — under Node against a small stand-in DOM
 (``tests/fixtures/site_script_runner.js``), so what visitors get is asserted
 directly: the markup a renderer writes to ``innerHTML``, which audio element
@@ -957,6 +958,270 @@ def test_a_guess_for_another_round_is_ignored(tmp_path: Path) -> None:
     )
     assert report["result"]["state"] == {"score": 0, "streak": 0, "roundsPlayed": 0}
     assert report["result"]["classes"] == {"lsd": [], "dmt": [], "mdma": []}
+
+
+@requires_node
+def test_switching_experiments_leaves_another_views_tabs_alone(tmp_path: Path) -> None:
+    """The dose-arc view's substance tabs share the ``exp-tab`` class.
+    showExperiment toggled every ``.exp-tab`` in the document, so it
+    unhighlighted the arc's selected substance at start-up — before anyone had
+    chosen one — and again on every experiment switch."""
+    report = _run(
+        tmp_path,
+        """
+        const tab = index => {
+          const t = test.element('button', 'exp-tab' + (index === 0 ? '.active' : ''));
+          t.dataset.index = String(index);
+          return t;
+        };
+        const first = tab(0), second = tab(1);
+        test.byId('exp-tabs').appendChild(first); test.byId('exp-tabs').appendChild(second);
+        // The arc view's tab, as its own script writes it: no data-index.
+        const arcTab = test.element('button', 'exp-tab.active', 'arc-tab-lsd');
+        arcTab.dataset.substanceId = 'lsd';
+        test.mount(arcTab);
+        showExperiment(1);
+        const active = t => t.classList.contains('active');
+        return { first: active(first), second: active(second), arcTab: active(arcTab) };
+        """,
+        script=_page_script(experiments=EXPERIMENTS * 2),
+    )
+    assert report["result"] == {"first": False, "second": True, "arcTab": True}
+
+
+# ── dose arcs (site/arc.template.html) ──
+
+ARC_TEMPLATE = REPO_ROOT / "site" / "arc.template.html"
+ARC_IDS = sorted(set(re.findall(r'id="((?:arc-[\w-]+|view-arc))"', ARC_TEMPLATE.read_text(encoding="utf-8"))))
+
+
+def _phase(name: str, lo: float | None, hi: float | None) -> dict[str, Any]:
+    """One phase as the arc payload carries it (build._unbounded_phase)."""
+    return {"name": name, "min_seconds": lo, "max_seconds": hi, "label": "", "summary": f"{name} summary"}
+
+
+# Ketamine's shape: its skill states no ascent, so the build leaves that phase
+# open, between an onset that ends where the peak begins. Ibogaine's is the
+# other open phase in the skills: an afterglow of "days to weeks", which is last.
+ARC_DATA = {
+    "substances": [
+        {
+            "id": "k",
+            "name": "Ketamine",
+            "emoji": "🧊",
+            "arc": {
+                "phases": [
+                    _phase("onset", 0, 300),
+                    _phase("ascent", None, None),
+                    _phase("peak", 300, 1800),
+                    _phase("descent", 1200, 3600),
+                    _phase("afterglow", 3600, 10800),
+                ],
+                "bounded_min_seconds": 0,
+                "bounded_max_seconds": 10800,
+                "duration_label": "0 s\u20133 h",
+            },
+        },
+        {
+            "id": "i",
+            "name": "Ibogaine",
+            "emoji": "💀",
+            "arc": {
+                "phases": [
+                    _phase("onset", 3600, 10800),
+                    _phase("ascent", 10800, 21600),
+                    _phase("peak", 21600, 43200),
+                    _phase("descent", 43200, 86400),
+                    _phase("afterglow", None, None),
+                ],
+                "bounded_min_seconds": 3600,
+                "bounded_max_seconds": 86400,
+                "duration_label": "1 h\u201324 h",
+            },
+        },
+    ]
+}
+
+
+def _arc_page_script(payload: dict[str, Any], *, hand_over: tuple[str, ...] = ()) -> str:
+    """The dose-arc view's own script with its payload filled. It is an IIFE,
+    so with ``hand_over`` its final call also returns the named functions —
+    the only way in for a scenario."""
+    template = ARC_TEMPLATE.read_text(encoding="utf-8")
+    script = next(body for _attributes, body in script_elements(template) if "function renderArcPanel" in body)
+    if hand_over:
+        init = "  renderArc();\n})();"
+        assert script.count(init) == 1
+        script = script.replace(init, "  renderArc();\n  return { " + ", ".join(hand_over) + " };\n})();")
+        script = "const arcPage = " + script
+    return "document.getElementById('arc-data').textContent = " + json.dumps(json.dumps(payload)) + ";\n" + script
+
+
+def _segments(panel: str) -> list[tuple[list[str], str, str, str, bool]]:
+    """(classes, phase, bounded, style, has a label) for each segment of a panel."""
+    found = re.findall(
+        r'<div class="([^"]+)"[^>]*?data-phase="([^"]+)"[^>]*?data-bounded="(\w+)"'
+        r'[^>]*?style="([^"]+)"[^>]*>(.*?)</div>',
+        panel,
+    )
+    assert len(found) == 5, f"expected five phases in the panel, saw {len(found)}"
+    return [
+        (classes.split(), phase, bounded, style, "arc-seg-label" in inner)
+        for classes, phase, bounded, style, inner in found
+    ]
+
+
+def _painting_rules(template: str) -> list[tuple[frozenset[str], str]]:
+    """Every class-only rule of the template's own style block that paints a
+    background, as (the classes it requires, its declarations)."""
+    block = re.search(r"<style>(.*?)</style>", template, re.S)
+    assert block is not None, "the template carries a style block"
+    style = block.group(1)
+    style = re.sub(r"/\*.*?\*/", "", style, flags=re.S)
+    rules = []
+    for group, declarations in re.findall(r"([^{}]+)\{([^{}]*)\}", style):
+        if not re.search(r"background(?:-color|-image)?\s*:", declarations):
+            continue
+        for part in group.split(","):
+            selector = re.sub(r":[\w-]+", "", part).strip()
+            if re.fullmatch(r"(?:\.[\w-]+)+", selector):
+                rules.append((frozenset(re.findall(r"\.([\w-]+)", selector)), declarations))
+    return rules
+
+
+@requires_node
+def test_every_phase_is_painted_by_the_pages_own_stylesheet(tmp_path: Path) -> None:
+    """The style block coloured ``.arc-seg.onset`` while the script wrote
+    ``arc-seg arc-seg-onset``. No rule matched, so the timeline shipped as
+    five labels over an empty strip."""
+    report = _run(
+        tmp_path,
+        "return { panel: test.byId('arc-content').innerHTML };",
+        script=_arc_page_script(ARC_DATA),
+        static_ids=ARC_IDS,
+    )
+    rules = _painting_rules(ARC_TEMPLATE.read_text(encoding="utf-8"))
+    assert len(rules) >= 6, "the extraction broke: fewer painting rules than phases"
+    for classes, phase, _bounded, _style, _label in _segments(report["result"]["panel"]):
+        assert [needed for needed, _decl in rules if needed <= set(classes)], (
+            f"{phase} ({classes}) matches no rule that paints it"
+        )
+
+
+@requires_node
+def test_an_open_phase_that_is_not_last_is_marked_where_it_falls(tmp_path: Path) -> None:
+    """Ketamine's ascent used to be drawn as the trailing band — after the
+    afterglow, at 92% — and hidden beneath it."""
+    report = _run(
+        tmp_path,
+        "arcPage.showArc('k'); const ketamine = test.byId('arc-content').innerHTML; arcPage.showArc('i');"
+        " return { ketamine, ibogaine: test.byId('arc-content').innerHTML, tabs: test.byId('arc-tabs').innerHTML };",
+        script=_arc_page_script(ARC_DATA, hand_over=("showArc",)),
+        static_ids=ARC_IDS,
+    )
+    ketamine = _segments(report["result"]["ketamine"])
+    assert [(phase, bounded, style, label) for _c, phase, bounded, style, label in ketamine] == [
+        ("onset", "true", "left:0.00%;width:2.78%;", True),
+        # Right after the onset, as wide as the narrowest phase, unlabelled.
+        ("ascent", "false", "left:2.78%;width:0.8%;", False),
+        ("peak", "true", "left:2.78%;width:13.89%;", True),
+        ("descent", "true", "left:11.11%;width:22.22%;", True),
+        ("afterglow", "true", "left:33.33%;width:66.67%;", True),
+    ]
+    assert ketamine[1][0] == ["arc-seg", "arc-seg-ascent", "arc-seg-unbounded"]
+    assert 'aria-label="ascent phase"' in report["result"]["ketamine"], "the marker is still announced"
+    # Ibogaine's open afterglow is last: the band over the end of the track.
+    ibogaine = _segments(report["result"]["ibogaine"])
+    assert (ibogaine[-1][1], ibogaine[-1][2], ibogaine[-1][3], ibogaine[-1][4]) == (
+        "afterglow",
+        "false",
+        "left:92%;width:8%;",
+        True,
+    )
+    # The tab of the substance on screen is the one marked.
+    assert 'data-substance-id="i"' in report["result"]["tabs"] and "onclick=" not in report["result"]["tabs"]
+
+
+@requires_node
+def test_switching_substance_clears_the_reading_of_the_previous_one(tmp_path: Path) -> None:
+    """The detail panel kept the last phase read of the substance that had just
+    been switched away from, under a track it no longer described."""
+    report = _run(
+        tmp_path,
+        """
+        const peak = test.element('div', 'arc-seg arc-seg-peak');
+        peak.setAttribute('data-phase', 'peak'); peak.setAttribute('data-bounded', 'true');
+        peak.setAttribute('data-summary', 'Ibogaine peak summary');
+        arcPage.showArcDetail(peak);
+        const afterReading = test.byId('arc-detail').innerHTML;
+        arcPage.showArc('k');
+        return { afterReading, afterSwitch: test.byId('arc-detail').textContent };
+        """,
+        script=_arc_page_script(ARC_DATA, hand_over=("showArc", "showArcDetail")),
+        static_ids=ARC_IDS,
+    )
+    result = report["result"]
+    assert "<strong>peak</strong>" in result["afterReading"] and "Ibogaine peak summary" in result["afterReading"]
+    assert result["afterSwitch"] == "Hover or tap a phase to reveal its phenomenology summary."
+
+
+@requires_node
+def test_labels_are_kept_inside_the_track_and_off_their_neighbour(tmp_path: Path) -> None:
+    """A phase that is a sliver — an onset of seconds — has a label wider than
+    itself: the track clipped it at its edge, and the next phase painted over
+    it. Each label is slid just far enough, again when the track is resized."""
+    report = _run(
+        tmp_path,
+        """
+        // A track 1052 wide at x=100, with labels where slivers put them: the
+        // first runs past the track's start, the second over the first, the
+        // fourth past its end. The stand-in keeps innerHTML as a string, so
+        // the track the panel draws is supplied here, after the panel is drawn.
+        arcPage.showArc('k');
+        const track = test.element('div', 'arc-track');
+        const layout = width => { track.getBoundingClientRect = () => ({ left: 100, right: 100 + width, width }); };
+        const boxes = [[97, 126], [120, 156], [600, 626], [1150, 1176]];
+        const labels = boxes.map(([left, right]) => {
+          const label = test.element('span', 'arc-seg-label');
+          label.getBoundingClientRect = () => ({ left, right, width: right - left });
+          track.appendChild(label);
+          return label;
+        });
+        test.byId('arc-content').appendChild(track);
+        const place = width => {
+          layout(width);
+          window.listeners.resize.forEach(fn => fn());
+          return labels.map(l => l.style.marginLeft);
+        };
+        return { narrow: place(1052), wide: place(2104) };
+        """,
+        script=_arc_page_script(ARC_DATA, hand_over=("showArc",)),
+        static_ids=ARC_IDS,
+    )
+    assert report["result"] == {"narrow": ["6px", "15px", "", "-27px"], "wide": ["6px", "15px", "", ""]}
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("left", "right", "reach", "edge", "shift"),
+    [
+        (97, 126, 103, 1152, 6),  # past the start of the track
+        (120, 156, 135, 1152, 15),  # over the label before it
+        (600, 626, 174, 1152, 0),  # clear of everything
+        (1150, 1176, 174, 1152, -27),  # past the end of the track
+        (540, 570, 537, 520, -3),  # past the end, but the label before it is too close to clear it
+    ],
+)
+def test_a_label_moves_as_far_as_it_must_and_no_further(
+    tmp_path: Path, left: int, right: int, reach: int, edge: int, shift: int
+) -> None:
+    report = _run(
+        tmp_path,
+        f"return arcPage.labelShift({left}, {right}, {reach}, {edge}, 3);",
+        script=_arc_page_script(ARC_DATA, hand_over=("labelShift",)),
+        static_ids=ARC_IDS,
+    )
+    assert report["result"] == shift
 
 
 # ── static guarantees ──

@@ -125,8 +125,9 @@ contract: the exact string emitted, the exact exit code, the mutation that did
 or did not happen.
 
 The page's own JavaScript is held to the same rule. `tests/unit/test_site_script.py`
-runs the real script out of `site/index.template.html` — and the quiz's guess
-handler — under Node against a small stand-in DOM
+runs the real script out of `site/index.template.html` — and the scripts of the
+sections that carry their own (the quiz's guess handler, the dose-arc view) —
+under Node against a small stand-in DOM
 (`tests/fixtures/site_script_runner.js`), and asserts what it writes to the
 page and which audio element it keeps. Add to it rather than pinning a
 template string. Node ships on CI runners; those tests skip only on a machine

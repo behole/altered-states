@@ -1268,7 +1268,8 @@ function showExperiment(index) {
   const exp = EXPERIMENTS[index];
   if (!exp) return;
   currentExp = index;
-  document.querySelectorAll('.exp-tab').forEach(t => {
+  // Only this view's own tabs: the dose-arc view's substance tabs share the class.
+  document.getElementById('exp-tabs').querySelectorAll('.exp-tab').forEach(t => {
     t.classList.toggle('active', parseInt(t.dataset.index) === index);
   });
   const container = document.getElementById('exp-content');
