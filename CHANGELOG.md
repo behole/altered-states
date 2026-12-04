@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The pull-request reviewer sees binary files.** `review_pr.py` registered
+  a changed file only at its `+++` line, and git writes none for a binary
+  file: one `Binary files … differ` line instead. A deleted track — audio is
+  binary, and the rule against deleting data names it — was not a change at
+  all, and the gate let the pull request through. A binary section is now
+  read from its header. A data file moved out of the tree that keeps it (a
+  journal renamed into `old/`) is blocking as well, whether or not its
+  content changed.
 - **A release's notes list what the release contains.** `release_notes.py`
   started its range at the nearest tag, and at a tagged commit that is the
   tag being released: the range ran from a tag to itself, and every
