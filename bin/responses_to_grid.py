@@ -16,8 +16,22 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-SUBSTANCE_ORDER = ["psilocybin", "lsd", "mdma", "dmt", "ayahuasca", "5-meo-dmt", "mescaline"]
-UNKNOWN_SUBSTANCE_RANK = 999
+# The runner's order (bin/run_eval.py, SUBSTANCES); a test holds the two equal.
+# This stopped at seven when the runner went to eleven, and the other four
+# came out of a set, in a different order on every run.
+SUBSTANCE_ORDER = [
+    "psilocybin",
+    "lsd",
+    "mdma",
+    "2c-b",
+    "dmt",
+    "ayahuasca",
+    "5-meo-dmt",
+    "mescaline",
+    "ketamine",
+    "salvia",
+    "ibogaine",
+]
 
 EXIT_INPUT_ERROR = 2
 
@@ -48,12 +62,13 @@ def group_by_prompt(rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, dic
 
 
 def sort_substances(rows: list[dict[str, Any]]) -> list[str]:
-    """Substances seen in the run, ordered by the canonical substance list."""
+    """Substances seen in the run: the canonical ones first, in that order,
+    then any other (a combo overlay) by name."""
 
-    def rank(substance: str) -> int:
+    def rank(substance: str) -> tuple[int, str]:
         if substance in SUBSTANCE_ORDER:
-            return SUBSTANCE_ORDER.index(substance)
-        return UNKNOWN_SUBSTANCE_RANK
+            return (SUBSTANCE_ORDER.index(substance), "")
+        return (len(SUBSTANCE_ORDER), substance)
 
     return sorted({r["substance"] for r in rows}, key=rank)
 

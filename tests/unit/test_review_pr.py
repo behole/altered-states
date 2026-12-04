@@ -61,6 +61,60 @@ class TestParsing:
     def test_empty_diff_yields_no_changes(self) -> None:
         assert parse_diff("") == []
 
+    def test_a_binary_file_is_a_change_with_no_lines(self) -> None:
+        """Audio is binary, and git shows a binary change as one line and no
+        hunks, so no `+++` line either. A file was registered only at that
+        line, which left a deleted track outside the rule against deleting
+        data."""
+        deleted = (
+            "diff --git a/experiments/music/song/track.mp3 b/experiments/music/song/track.mp3\n"
+            "deleted file mode 100644\n"
+            "index 08125d3..0000000\n"
+            "Binary files a/experiments/music/song/track.mp3 and /dev/null differ\n"
+        )
+        added = (
+            "diff --git a/site/og/lsd.png b/site/og/lsd.png\n"
+            "new file mode 100644\n"
+            "index 0000000..08125d3\n"
+            "Binary files /dev/null and b/site/og/lsd.png differ\n"
+        )
+
+        changes = parse_diff(make_diff(file_diff("a.py", ["x"]), deleted, added, file_diff("b.md", ["hi"])))
+
+        assert [(change.path, change.status, change.added) for change in changes] == [
+            ("a.py", "modified", ["x"]),
+            ("experiments/music/song/track.mp3", "deleted", []),
+            ("site/og/lsd.png", "added", []),
+            ("b.md", "modified", ["hi"]),
+        ]
+
+    def test_deleting_audio_is_blocking(self) -> None:
+        deleted = (
+            "diff --git a/experiments/music/song/track.mp3 b/experiments/music/song/track.mp3\n"
+            "deleted file mode 100644\n"
+            "index 08125d3..0000000\n"
+            "Binary files a/experiments/music/song/track.mp3 and /dev/null differ\n"
+        )
+
+        findings = review(parse_diff(deleted))
+
+        assert [(finding.severity, finding.path) for finding in findings] == [
+            (BLOCKING, "experiments/music/song/track.mp3")
+        ]
+
+    def test_a_binary_path_with_a_space_is_unquoted(self) -> None:
+        deleted = (
+            'diff --git "a/experiments/music/my song/track.wav" "b/experiments/music/my song/track.wav"\n'
+            "deleted file mode 100644\n"
+            "Binary files a/experiments/music/my song/track.wav and /dev/null differ\n"
+        )
+
+        changes = parse_diff(deleted)
+
+        assert [(change.path, change.status) for change in changes] == [
+            ("experiments/music/my song/track.wav", "deleted")
+        ]
+
     def test_python_and_test_classification(self) -> None:
         changes = parse_diff(make_diff(file_diff("bin/x.py", ["a"]), file_diff("tests/unit/test_x.py", ["b"])))
         assert changes[0].is_python is True and changes[0].is_test is False
@@ -103,6 +157,52 @@ class TestFileRules:
 
     def test_deleting_ordinary_code_is_not_flagged(self) -> None:
         assert review(parse_diff(file_diff("bin/old_helper.py", deleted=True))) == []
+
+    def test_moving_a_journal_out_of_its_tree_is_blocking(self) -> None:
+        """A rename is not a deletion, but a journal moved to `old/` has left
+        the tree that keeps it all the same. An unchanged rename has no hunks,
+        so it was not a change at all."""
+        renamed = (
+            "diff --git a/experiments/temporal-lab/runtime/journals/lsd_journal.json b/old/lsd_journal.json\n"
+            "similarity index 100%\n"
+            "rename from experiments/temporal-lab/runtime/journals/lsd_journal.json\n"
+            "rename to old/lsd_journal.json\n"
+        )
+
+        findings = review(parse_diff(renamed))
+
+        assert [(finding.severity, finding.path) for finding in findings] == [
+            (BLOCKING, "experiments/temporal-lab/runtime/journals/lsd_journal.json")
+        ]
+
+    def test_moving_a_journal_within_its_tree_is_clean(self) -> None:
+        tree = "experiments/temporal-lab/runtime/journals"
+        renamed = (
+            f"diff --git a/{tree}/lsd_journal.json b/{tree}/archive/lsd_journal.json\n"
+            f"similarity index 100%\n"
+            f"rename from {tree}/lsd_journal.json\n"
+            f"rename to {tree}/archive/lsd_journal.json\n"
+        )
+
+        assert review(parse_diff(renamed)) == []
+
+    def test_an_edited_file_moved_out_of_its_tree_is_still_blocking(self) -> None:
+        old = "experiments/temporal-lab/runtime/journals/lsd_journal.json"
+        diff = (
+            f"diff --git a/{old} b/old/lsd_journal.json\n"
+            "similarity index 90%\n"
+            f"rename from {old}\n"
+            "rename to old/lsd_journal.json\n"
+            f"--- a/{old}\n"
+            "+++ b/old/lsd_journal.json\n"
+            "@@ -1,2 +1 @@\n"
+            " []\n"
+            "-{}\n"
+        )
+
+        findings = review(parse_diff(diff))
+
+        assert [(finding.severity, finding.path) for finding in findings] == [(BLOCKING, old)]
 
 
 class TestDependencyRules:

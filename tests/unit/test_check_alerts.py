@@ -62,6 +62,34 @@ class TestLookup:
     def test_exact_labelled_series_wins(self) -> None:
         assert lookup(parse_snapshot(SNAPSHOT), 'altered_states_llm_calls{status="error",substance="lsd"}') == 2.0
 
+    def test_a_labelled_signal_sums_only_the_series_that_carry_its_labels(self) -> None:
+        """The lab records every call with two labels, status and substance.
+        Reading `status="error"` as the whole metric counted the successful
+        calls as failures."""
+        healthy = parse_snapshot(
+            'altered_states_llm_calls{status="ok",substance="lsd"} 10.0\n'
+            'altered_states_llm_calls{status="ok",substance="dmt"} 35.0\n'
+        )
+        errors = 'altered_states_llm_calls{status="error"}'
+        assert lookup(healthy, errors) is None
+
+        one_failure = parse_snapshot('altered_states_llm_calls{status="error",substance="dmt"} 1.0\n')
+
+        assert lookup(healthy | one_failure, errors) == 1.0
+        assert lookup(parse_snapshot(SNAPSHOT), errors) == 2.0
+        assert lookup(parse_snapshot(SNAPSHOT), 'altered_states_llm_calls{substance="lsd"}') == 12.0
+
+    def test_the_committed_error_alert_stays_quiet_on_a_healthy_lab(self) -> None:
+        healthy = parse_snapshot(
+            'altered_states_llm_calls{status="ok",substance="lsd"} 10.0\n'
+            'altered_states_llm_calls{status="ok",substance="dmt"} 35.0\n'
+        )
+        (alert,) = [a for a in load_policy(check_alerts.POLICY_FILE) if a.name == "llm-errors"]
+
+        (result,) = evaluate([alert], healthy, {})
+
+        assert (result.fires, result.observed) == (False, None)
+
     def test_unlabelled_alert_sums_labelled_variants(self) -> None:
         assert lookup(parse_snapshot(SNAPSHOT), "altered_states_secret_redactions") == 5.0
 

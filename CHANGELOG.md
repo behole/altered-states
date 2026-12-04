@@ -8,6 +8,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The pull-request reviewer sees binary files.** `review_pr.py` registered
+  a changed file only at its `+++` line, and git writes none for a binary
+  file: one `Binary files … differ` line instead. A deleted track — audio is
+  binary, and the rule against deleting data names it — was not a change at
+  all, and the gate let the pull request through. A binary section is now
+  read from its header. A data file moved out of the tree that keeps it (a
+  journal renamed into `old/`) is blocking as well, whether or not its
+  content changed.
+- **A release's notes list what the release contains.** `release_notes.py`
+  started its range at the nearest tag, and at a tagged commit that is the
+  tag being released: the range ran from a tag to itself, and every
+  release's notes said "No user-visible changes in this range" — as the
+  published v1.0.0 does. A release now covers the commits since the release
+  before it, and a first release covers the whole history.
+- **Release notes fail loudly when git does, and no longer list merges.** A
+  ref that does not exist printed an error and then wrote notes for an
+  empty release, exiting 0; it now exits 2 and writes nothing. And a merge
+  commit, which carries no change of its own, is no longer reported as a
+  commit that does not follow the convention, where every "Merge pull
+  request #N" had been landing.
+- **The eval grid lists its substances in one order.** `responses_to_grid.py`
+  knew seven of the eleven substances the eval runner can ask for; the other
+  four came out in whatever order a set handed them over, so a grid built
+  from the same file differed from one run to the next. The list is the
+  runner's, and a test holds the two equal; anything else in a capture (a
+  combo overlay) follows, by name.
+- **The lab's error alert no longer fires on a healthy lab.** `check_alerts.py`
+  read a labelled signal as the whole metric: when no series matched
+  `altered_states_llm_calls{status="error"}` exactly it summed every call,
+  the successful ones included — and the lab records each call with a second
+  label, so none ever did. More than five calls and no failures at all
+  raised "Model calls are failing." A labelled signal now sums only the
+  series that carry its labels, as an equality matcher does in PromQL.
 - **A dry run of the eval runner no longer overwrites a capture.** `--dry-run`
   wrote its stub rows to the same default file as a real run
   (`tests/responses/responses-<date>-<model>.jsonl`), so running the free

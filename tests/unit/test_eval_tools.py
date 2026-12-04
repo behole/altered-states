@@ -92,6 +92,18 @@ class TestGridGrouping:
         rows = [{"substance": "zzz"}, {"substance": "lsd"}]
         assert grid.sort_substances(rows) == ["lsd", "zzz"]
 
+    def test_substances_come_out_in_the_runners_order(self) -> None:
+        """The list stopped at seven when the runner went to eleven. The other
+        four came out of a set, in a different order on every run."""
+        every = run_eval.resolve_substances("all")
+
+        assert grid.sort_substances([{"substance": s} for s in reversed(every)]) == every
+
+    def test_a_substance_outside_the_list_comes_last_by_name(self) -> None:
+        rows = [{"substance": s} for s in ("hippy-flip", "salvia", "candy-flip", "ibogaine")]
+
+        assert grid.sort_substances(rows) == ["salvia", "ibogaine", "candy-flip", "hippy-flip"]
+
     def test_usage_totals_sum_every_token_field(self) -> None:
         rows: list[dict[str, Any]] = [
             {"usage": {"cache_read_input_tokens": 5, "cache_creation_input_tokens": 2, "output_tokens": 1}},
