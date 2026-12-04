@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **A log line scrubs every value it is written from.** `log_event()`
+  redacted strings and the containers it recurses into, and nothing else:
+  an exception passed as `error=`, a set, or any other object reached the
+  log as its text, with a key in it left as it was. No script does this
+  today — the lab was made to scrub its own error text in an earlier
+  change — but it is the natural way to log a failure. Anything that is not
+  a JSON scalar is now scrubbed as the text it is written as. A private key
+  block is a recognised shape too: the pull-request reviewer already
+  treated one as a credential, and the log line did not.
 - **The watcher keeps a change that arrives just after a rebuild, and its
   one-shot build fails when the build does.** A change that reached
   `watch.py` within three seconds of a rebuild was noted and then dropped:
