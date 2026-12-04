@@ -165,13 +165,21 @@ def _is_executable_claim(command: str) -> bool:
     return " ".join(parts[1:]) in EXECUTABLE_COMMANDS
 
 
+# Kept out of every documented command's environment: a provider's key,
+# whatever it is called, so one added later is covered the day it is added.
+# The list this replaces named two keys nothing in the repository reads any
+# more, and neither of the two it does.
+STRIPPED_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
+STRIPPED_NAMES = ("SENTRY_DSN",)
+STRIPPED_PREFIXES = ("FLAG_", "TEMPORAL_LAB_")
+
+
 def _clean_env() -> dict[str, str]:
     """Inherit the environment minus anything that would change behaviour."""
     env = dict(os.environ)
-    for key in ("SENTRY_DSN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
-        env.pop(key, None)
-    for key in [key for key in env if key.startswith(("FLAG_", "TEMPORAL_LAB_"))]:
-        env.pop(key, None)
+    for key in list(env):
+        if key.endswith(STRIPPED_SUFFIXES) or key in STRIPPED_NAMES or key.startswith(STRIPPED_PREFIXES):
+            del env[key]
     env["PYTHONPATH"] = str(REPO_ROOT)
     env[CHILD_MARKER] = "1"
     return env

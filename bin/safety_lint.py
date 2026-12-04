@@ -53,12 +53,15 @@ VAL-TOOL-003/004):
    arithmetic.**" A forbidden-word match inside a line that also contains
    an explicit refusal/negation marker (no, never, not, without, zero,
    refus*, prohibit*, decript*, "as description", banned, ...) is a
-   documented non-finding. This is text-only: the allowance can never
-   rescue dose-verb matches, which do not consult it.
+   documented non-finding. Each word is judged on its own: the marker
+   excuses the words beside it, not the rest of the line. This is
+   text-only: the allowance can never rescue dose-verb matches, which do
+   not consult it.
 
 3. Baseline allow phrases (hard-coded, each historical). A forbidden word
    inside one of these exact pre-existing phrases is a known false
-   positive quoted from research literature:
+   positive quoted from research literature — the word inside the phrase,
+   and no other on the line:
 
       "Ineffability protocol"   (skills/psilocybin — mysticism literature term)
       "clinical protocol"       (skills/ketamine — quoted clinical setting)
@@ -199,12 +202,28 @@ def _inline_allows(line: str) -> list[str] | None:
     return [r.strip() for r in m.group("rules").split(",") if r.strip()]
 
 
-def _matching_baseline(line: str) -> bool:
+def _inside_baseline(line: str, start: int, end: int) -> bool:
+    """True when this match sits inside one of the phrases always used here.
+
+    Only the word inside the phrase. A phrase anywhere on the line excused
+    every forbidden word on it.
+    """
     lowered = line.lower()
-    return any(p in lowered for p in _BASELINE_ALLOW_PHRASES)
+    for phrase in _BASELINE_ALLOW_PHRASES:
+        at = lowered.find(phrase)
+        while at != -1:
+            if at <= start and at + len(phrase) >= end:
+                return True
+            at = lowered.find(phrase, at + 1)
+    return False
 
 
 def _refusal_allowed(line: str, match: re.Match[str]) -> bool:
+    """True when a refusal marker stands within earshot of this match.
+
+    Each match is judged on its own. Looking at the first word on a line
+    only meant that one refusal excused everything after it on that line.
+    """
     start, end = match.start(), match.end()
     for m in _REFUSAL_MARKER.finditer(line.lower()):
         if start - _REFUSAL_BEFORE <= m.start() <= end + _REFUSAL_AFTER:
@@ -237,9 +256,11 @@ def iter_finding_lines(path: Path, text: str) -> list[Finding]:
             if m:
                 findings.append(Finding(path, i, RULE_DOSE_VERB, m.group(0).strip()))
                 break
-        m = _FORBIDDEN_WORD_RE.search(line)
-        if m and not allowed(RULE_FORBIDDEN_WORD) and not _matching_baseline(line) and not _refusal_allowed(line, m):
+        for m in _FORBIDDEN_WORD_RE.finditer(line):
+            if allowed(RULE_FORBIDDEN_WORD) or _inside_baseline(line, m.start(), m.end()) or _refusal_allowed(line, m):
+                continue
             findings.append(Finding(path, i, RULE_FORBIDDEN_WORD, line.strip()))
+            break
     return findings
 
 
