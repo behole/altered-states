@@ -90,8 +90,9 @@ TEMPORAL_LAB_DRY_RUN=1 python3 experiments/temporal-lab/scripts/temporal_init.py
 ```
 
 Tests never hit the network. If you add a code path that does, put a dry-run
-switch in front of it. `python3 watch.py --build` builds once and does not
-deploy; only the bare `python3 watch.py` publishes from the watcher.
+switch in front of it. `python3 watch.py --build` builds once, does not
+deploy, and exits 1 when the build fails; only the bare `python3 watch.py`
+publishes from the watcher.
 
 ### 3. No secrets in logs, ever
 

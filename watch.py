@@ -5,7 +5,7 @@ watch.py — Watch journal and experiment directories, auto-rebuild site on chan
 Usage:
   python3 watch.py                # watch + rebuild + deploy + serve on :8765
   python3 watch.py --serve-only   # watch + rebuild + serve, never deploy
-  python3 watch.py --build        # one-shot build only (no watcher)
+  python3 watch.py --build        # one-shot build only (no watcher); exits 1 if the build fails
   python3 watch.py --port 9000    # custom port
   python3 watch.py --help         # show usage
 
@@ -52,6 +52,9 @@ POLL_INTERVAL = 2.0
 
 # How many changed filenames to list before collapsing into "... and N more".
 PREVIEW_CHANGE_COUNT = 5
+
+EXIT_OK = 0
+EXIT_BUILD_FAILED = 1
 
 
 def _run(argv: list[str], timeout: int) -> subprocess.CompletedProcess[str] | None:
@@ -201,10 +204,11 @@ def watch_loop(serve_only: bool = False) -> None:
             if not changed:
                 continue
 
-            # Debounce
+            # Debounce. The snapshot stays where it is, so the change is
+            # still a change on the next poll, once the interval is up. Moving
+            # it on dropped the change until some other file changed.
             now = time.time()
             if now - last_build_time < MIN_INTERVAL:
-                snapshot = current
                 continue
 
             ts = time.strftime("%H:%M:%S")
@@ -249,7 +253,7 @@ USAGE = """usage:
 commands:
   python3 watch.py                watch, rebuild, deploy, and serve on :8765
   python3 watch.py --serve-only   watch, rebuild, and serve; never deploy
-  python3 watch.py --build        one-shot build only (no watcher, no serve)
+  python3 watch.py --build        one-shot build only (no watcher, no serve); exit 1 if it fails
   python3 watch.py --port 9000    custom port
   python3 watch.py --help         show this help
 """
@@ -267,9 +271,9 @@ def main() -> None:
 
     if "--build" in args:
         # A one-shot build, exactly as the usage text says. This used to call
-        # build_and_deploy(), so regenerating the site also published it.
-        build()
-        return
+        # build_and_deploy(), so regenerating the site also published it. And
+        # it exited 0 whatever the build did.
+        sys.exit(EXIT_OK if build() else EXIT_BUILD_FAILED)
 
     serve_only = "--serve-only" in args
 
