@@ -74,6 +74,10 @@ PRICING_PER_M_TOKENS: dict[str, tuple[float, float]] = {
     "deepseek-v4-pro": (0.50, 2.00),
     "deepseek-reasoner": (0.50, 2.00),
     "deepseek-chat": (0.14, 0.28),
+    # DeepSeek-V4.1-Flash. Peak, cache-miss rates, so an upper bound: off-peak
+    # is half, and the skill text the lab resends on every call is a cache hit.
+    # (api-docs.deepseek.com/quick_start/pricing, as of 2026-11-30)
+    "deepseek-flash": (0.30, 1.20),
     # Groq paid rates (free tier is $0 — the "__free__" row covers it)
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "gpt-oss-120b": (0.15, 0.60),

@@ -21,6 +21,14 @@ There are two paths, and knowing which one should have run is half the fix:
    is the path. It always leaves the checkout on the branch it found, and it
    exits non-zero with an `ERROR:` line rather than building from a checkout
    it could not update.
+
+   It needs `make`, `uvx` and `gh` on `PATH`, and it owns its log. Cron's
+   default `PATH` has only `make` and `git`, so its crontab line carries the
+   rest and discards the script's output:
+
+   ```cron
+   */30 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /path/to/bin/rebuild-and-deploy.sh >/dev/null 2>&1
+   ```
 2. **Cloudflare Pages builds from the commit.** A push to `main` triggers the
    Pages build, which publishes `site/` exactly as committed. There is no
    build step on Cloudflare's side: a file that is on the maintainer's disk but
@@ -47,6 +55,10 @@ curl -s -o /dev/null -w '%{http_code} %{content_type}\n' \
 tail -50 /tmp/site-rebuild.log          # cron path
 gh run list --workflow=CI --limit 5     # Actions path
 ```
+
+Every message in that log should appear once. If each one is there twice, the
+crontab line is redirecting the script's output into the log as well as the
+script writing it — change the line to `>/dev/null 2>&1`.
 
 Is the cron's checkout current? This is the first thing to rule out, because a
 stale one rebuilds old code forever and still reports success:
@@ -90,7 +102,8 @@ data present, verify, commit.
 | `ERROR: main could not be fast-forwarded to origin/main` | the cron's checkout has commits or conflicts of its own | `git status` and `git log origin/main..HEAD` in that checkout; reconcile it by hand |
 | `No site changes to push` every run | the cron runs from a checkout that is months out of date, or the build is not picking up new data | compare the checkout's `HEAD` with `origin/main` (above); then check the data directory the build reads |
 | `ERROR: site build failed` | the build refused; the reason is in the lines just above | read them — commonly audio the page advertises but the tree cannot serve |
-| `ERROR: could not open a pull request` / `Could not arm auto-merge` | `gh` is missing, unauthorised, or the checks have not registered | `gh auth status`; the branch is already pushed, so open the PR by hand |
+| `uvx: command not found`, `gh: command not found`, or `make: command not found` | cron's default `PATH` does not include them | prefix the crontab line with `PATH=<where they live>:/usr/bin:/bin` |
+| `ERROR: could not open a pull request` / `Could not arm auto-merge` | `gh` is missing from `PATH`, unauthorised, or the checks have not registered | `gh auth status`; the branch is already pushed, so open the PR by hand |
 | `wrangler is not installed` | `watch.py deploy()` ran on a machine without the CLI | install wrangler, or rely on the Pages build |
 | Pages build failed | the artifact is missing or oversized | read the Pages build log; check `site/` size |
 | Audio URL returns `200 text/html` | the MP3 is not in the commit — ignored, or never added | `git status --short --ignored site/`; nothing under `site/` may be ignored |

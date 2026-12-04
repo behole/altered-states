@@ -13,6 +13,17 @@
 # first and refuses to build from one it cannot update: a clone that was never
 # fetched rebuilt months-old code on every run, and reported "No site changes
 # to push" each time. It always leaves the checkout on the branch it found.
+#
+# It needs `make`, `uvx` and `gh` on PATH. Cron's default PATH has only `make`
+# and `git`, so a crontab line carries the rest itself, and sends the script's
+# output to /dev/null, because the script owns its log:
+#
+#   */30 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /path/to/bin/rebuild-and-deploy.sh >/dev/null 2>&1
+#
+# That log ($SITE_REBUILD_LOG, /tmp/site-rebuild.log by default) gets the
+# script's own messages, the build's output, and whatever it reports on
+# stderr. A crontab line that also redirected into the same file wrote every
+# message twice.
 
 set -euo pipefail
 
@@ -22,6 +33,10 @@ BRANCH="chore/site-autorebuild"
 BASE_BRANCH="${SITE_REBUILD_BASE:-main}"
 
 cd "$REPO_ROOT"
+
+# The script owns its log: whatever the shell or a tool reports on stderr goes
+# there too, so a line that discards the script's output loses nothing.
+exec 2>> "$LOG"
 
 log() { printf '%s\n' "$*" | tee -a "$LOG"; }
 fail() { log "ERROR: $*"; exit 1; }
