@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 from datetime import datetime
 from typing import Any
 
@@ -131,13 +132,23 @@ class TemporalLab:
 
     def _append_journal(self, substance: str, entry: dict[str, Any]) -> None:
         journal_file = self.journals_path / f"{substance}_journal.json"
-        journal: list[dict[str, Any]] = []
-        if journal_file.exists():
-            with open(journal_file) as f:
-                journal = json.load(f)
+        journal = self._load_journal(substance)
         journal.append(entry)
-        with open(journal_file, "w") as f:
-            json.dump(journal, f, indent=2)
+        # Written beside the real file and swapped in. A journal is the only
+        # copy of a character's history, so a reader must never find one
+        # half-written, and a crash mid-write must leave the previous version
+        # whole.
+        with tempfile.NamedTemporaryFile("w", dir=self.journals_path, suffix=".tmp", delete=False) as handle:
+            temporary = handle.name
+            try:
+                json.dump(journal, handle, indent=2)
+            except BaseException:
+                handle.close()
+                os.unlink(temporary)
+                raise
+        if journal_file.exists():
+            os.chmod(temporary, os.stat(journal_file).st_mode & 0o777)
+        os.replace(temporary, journal_file)
 
         # Plain text mirror
         self._write_plain_text_entry(substance, entry)
@@ -180,6 +191,46 @@ class TemporalLab:
             journal: list[dict[str, Any]] = json.load(f)
         return journal
 
+    def _record_silence(
+        self,
+        substance: str,
+        character: dict[str, Any],
+        journal: list[dict[str, Any]],
+        error: Exception,
+    ) -> None:
+        """Note in the journal that the character went dark — once per silence.
+
+        A failed cycle leaves the character due, so a dead key or an empty
+        balance fails it again on the next run, and the one after that. Every
+        failure used to append a full entry: on a 15-minute cron that is
+        hundreds a day, and one bad summer left about 115,000 of them across
+        ten journals. The character remembers the silence the first time.
+        While that is still the last thing in its journal there is nothing to
+        add, and the per-day log and cost ledger keep counting every failed
+        call. Nothing already written is ever removed.
+        """
+        if journal and journal[-1].get("error"):
+            print("   (its journal already ends in silence; not recording it again)")
+            return
+        self._append_journal(
+            substance,
+            {
+                "timestamp": datetime.now().isoformat(),
+                "cycle": character["cycle_count"] + 1,
+                "emotional_state": character["current_state"]["emotional"],
+                "clarity": character["current_state"]["clarity"],
+                "integration": character["current_state"]["integration"],
+                "experience": {
+                    "description": f"[silence — model invocation failed: {type(error).__name__}]",
+                    "intensity": 0.0,
+                    "novelty": 0.0,
+                },
+                "reflections": ["I went somewhere and did not come back with words."],
+                "questions": ["What did I miss?"],
+                "error": str(error),
+            },
+        )
+
     def run_cycle(self, substance: str, model: str | None = None) -> bool:
         char_file = self.characters_path / f"{substance}.json"
         if not char_file.exists():
@@ -197,25 +248,7 @@ class TemporalLab:
             cycle = generate_cycle(substance, char_info, character, journal, model=model)
         except Exception as e:
             print(f"❌ Cycle failed for {substance}: {e}")
-            # Record the silence in the journal so the character "remembers" it went dark
-            self._append_journal(
-                substance,
-                {
-                    "timestamp": datetime.now().isoformat(),
-                    "cycle": character["cycle_count"] + 1,
-                    "emotional_state": character["current_state"]["emotional"],
-                    "clarity": character["current_state"]["clarity"],
-                    "integration": character["current_state"]["integration"],
-                    "experience": {
-                        "description": f"[silence — model invocation failed: {type(e).__name__}]",
-                        "intensity": 0.0,
-                        "novelty": 0.0,
-                    },
-                    "reflections": ["I went somewhere and did not come back with words."],
-                    "questions": ["What did I miss?"],
-                    "error": str(e),
-                },
-            )
+            self._record_silence(substance, character, journal, e)
             return False
 
         # Update character state from the LLM response

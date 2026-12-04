@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **A failed cycle no longer buries a character's journal.** A failed cycle
+  leaves the character due, so a dead key or an empty balance failed it again
+  on every run, and each of those appended a full "silence" entry — about 960
+  a day across ten characters on a 15-minute cron. One dead key left roughly
+  115,000 of them. The character now remembers the silence once — while that
+  entry is the last thing in its journal, later failures add nothing — and the
+  per-day log and cost ledger still count every failed call. Nothing already
+  written is removed.
+- **Lab journals are written atomically.** Appending rewrote the whole JSON
+  file in place, so a crash mid-write, or two runs overlapping, could leave
+  the only copy of a character's history truncated. Each append is now written
+  beside the file and swapped in; an interrupted one leaves the previous file
+  whole and no temporary behind.
 - **The music section plays again.** Every one of the 30 songs was silent in
   production. Cloudflare Pages builds from the git commit, and the deploy
   copies of the audio (`site/music/*/*.mp3`) were git-ignored, so they were
@@ -93,6 +106,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   position instead of by `Math.random()`, and an unknown experiment index or
   persona id no longer throws.
 ### Changed
+- **The lab's cost ledger prices `deepseek-flash`.** The model was missing from
+  the price table and fell back on a generic rate about eight times its real
+  cost, so the daily summary reported roughly $3 a day for a lab spending
+  about $0.33. It is now priced from DeepSeek's published peak, cache-miss
+  rates — an upper bound, since off-peak is half price and the skill prefix
+  the lab resends is a cache hit. The lab's cron section also names the
+  interpreter it needs, says to pause the line while a key is dead, and lists
+  the model.
 - **`bin/rebuild-and-deploy.sh` builds from current code and fails loudly.**
   It fetches and fast-forwards the base branch before building, and exits
   non-zero if it cannot — a clone that was never fetched rebuilt months-old

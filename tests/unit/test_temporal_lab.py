@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import cadence
 import characters
+import llm_invoke
 import pytest
+import temporal_init
 
 from tests.conftest import SCRIPTS_DIR, write_journal
 
@@ -238,3 +242,166 @@ class TestExtractInsights:
         monkeypatch.setattr(module, "resolve_base_path", lambda: tmp_path)
         module.analyze_patterns()
         assert (tmp_path / "insights_report.txt").exists()
+
+
+OUTAGE = "Error code: 401 - {'error': {'message': 'User not found.', 'code': 401}}"
+
+
+class TestASilenceIsRecordedOnce:
+    """A failed cycle leaves the character due, so a dead key or an empty
+    balance fails it again on the next run, and the one after that. Every one
+    of those used to append a full "silence" entry: about 115,000 of them
+    piled up across ten journals in one summer."""
+
+    def _lab(self, lab_root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[temporal_init.TemporalLab, dict[str, Any]]:
+        lab = temporal_init.TemporalLab()
+        assert lab.initialize_character("lsd") is True
+        state: dict[str, Any] = {"script": ["fail"], "attempts": 0}
+
+        def generate(
+            substance: str,
+            char_info: characters.CharacterProfile,
+            character: dict[str, Any],
+            journal: list[dict[str, Any]],
+            model: str | None = None,
+        ) -> dict[str, Any]:
+            state["attempts"] += 1
+            if state["script"].pop(0) == "fail":
+                raise RuntimeError(OUTAGE)
+            return dict(llm_invoke._stub_response(substance, char_info))  # a valid cycle, offline
+
+        monkeypatch.setattr(temporal_init, "generate_cycle", generate)
+        return lab, state
+
+    def _journal(self, lab: temporal_init.TemporalLab) -> list[dict[str, Any]]:
+        journal: list[dict[str, Any]] = json.loads((lab.journals_path / "lsd_journal.json").read_text())
+        return journal
+
+    def _run(self, lab: temporal_init.TemporalLab, state: dict[str, Any], script: list[str]) -> list[bool]:
+        state["script"] = list(script)
+        return [lab.run_cycle("lsd") for _ in script]
+
+    def test_the_first_failure_is_recorded(self, lab_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        lab, state = self._lab(lab_root, monkeypatch)
+
+        assert self._run(lab, state, ["fail"]) == [False]
+
+        journal = self._journal(lab)
+        assert [bool(entry.get("error")) for entry in journal] == [False, True]
+        assert journal[-1]["error"] == OUTAGE
+        assert journal[-1]["cycle"] == 1  # the cycle that did not happen
+        assert journal[-1]["experience"]["description"] == "[silence — model invocation failed: RuntimeError]"
+
+    def test_a_character_already_dark_is_not_darkened_again(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lab, state = self._lab(lab_root, monkeypatch)
+
+        assert self._run(lab, state, ["fail"] * 5) == [False] * 5
+
+        assert state["attempts"] == 5  # every run is still attempted
+        assert len(self._journal(lab)) == 2  # and the journal gains nothing after the first
+        assert (lab.journals_path / "lsd_journal.txt").read_text().count("LSD — Cycle 1") == 1
+
+    def test_a_success_ends_the_silence_so_the_next_one_is_recorded(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lab, state = self._lab(lab_root, monkeypatch)
+
+        assert self._run(lab, state, ["fail", "ok", "fail", "fail"]) == [False, True, False, False]
+
+        assert [bool(entry.get("error")) for entry in self._journal(lab)] == [False, True, False, True]
+
+    def test_journals_as_the_outage_left_them_are_not_touched(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Real cycles, then failure upon failure: the shape the committed
+        runtime was left in. Another failure must change nothing at all."""
+        lab, state = self._lab(lab_root, monkeypatch)
+        write_journal(
+            lab.journals_path,
+            "lsd",
+            [
+                {"cycle": 1, "emotional_state": "calm", "experience": "a real cycle"},
+                {"cycle": 2, "error": OUTAGE},
+                {"cycle": 2, "error": OUTAGE},
+                {"cycle": 2, "error": OUTAGE},
+            ],
+        )
+        journal_file = lab.journals_path / "lsd_journal.json"
+        before = journal_file.read_bytes()
+
+        assert self._run(lab, state, ["fail"]) == [False]
+
+        assert journal_file.read_bytes() == before
+
+    def test_an_empty_journal_still_records_the_silence(self, lab_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        lab, state = self._lab(lab_root, monkeypatch)
+        (lab.journals_path / "lsd_journal.json").unlink()
+
+        assert self._run(lab, state, ["fail"]) == [False]
+
+        assert [bool(entry.get("error")) for entry in self._journal(lab)] == [True]
+
+
+class TestJournalWritesAreAtomic:
+    """A journal is the only copy of a character's history. Appending used to
+    rewrite the whole file in place, so a crash mid-write, or two runs
+    overlapping, could leave it truncated."""
+
+    def _lab(self, lab_root: Path) -> temporal_init.TemporalLab:
+        lab = temporal_init.TemporalLab()
+        assert lab.initialize_character("lsd") is True
+        return lab
+
+    def test_a_crash_while_writing_leaves_the_previous_journal_whole(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lab = self._lab(lab_root)
+        journal_file = lab.journals_path / "lsd_journal.json"
+        before = journal_file.read_bytes()
+
+        def dump_then_die(_payload: Any, handle: Any, **_kwargs: Any) -> None:
+            handle.write("[{")  # a partial write, as a full disk or a kill would leave
+            raise OSError("No space left on device")
+
+        # Only the lab sees the failing dump; the test runner's own JSON is untouched.
+        monkeypatch.setattr(temporal_init, "json", SimpleNamespace(dump=dump_then_die, load=json.load))
+        with pytest.raises(OSError, match="No space left"):
+            lab._append_journal("lsd", {"cycle": 1})
+
+        assert journal_file.read_bytes() == before
+        assert list(lab.journals_path.glob("*.tmp")) == []  # and no half-written file is left behind
+
+    def test_every_append_leaves_a_complete_file(self, lab_root: Path) -> None:
+        lab = self._lab(lab_root)
+        for cycle in (1, 2, 3):
+            lab._append_journal("lsd", {"cycle": cycle})
+
+        assert [entry["cycle"] for entry in json.loads((lab.journals_path / "lsd_journal.json").read_text())] == [
+            0,
+            1,
+            2,
+            3,
+        ]
+        assert list(lab.journals_path.glob("*.tmp")) == []
+
+    def test_an_append_keeps_the_journals_existing_permissions(self, lab_root: Path) -> None:
+        lab = self._lab(lab_root)
+        journal_file = lab.journals_path / "lsd_journal.json"
+        os.chmod(journal_file, 0o640)
+
+        lab._append_journal("lsd", {"cycle": 1})
+
+        assert stat.S_IMODE(journal_file.stat().st_mode) == 0o640
+
+
+class TestCostEstimate:
+    def test_the_flash_model_is_priced_from_its_own_row(self) -> None:
+        """Without a row of its own it fell back on a generic rate about eight
+        times the real cost, and the daily summary reported dollars where the
+        lab was spending cents."""
+        assert llm_invoke._estimate_cost("deepseek-flash", 1_000_000, 1_000_000) == pytest.approx(1.5)
+
+    def test_an_unlisted_model_uses_the_generic_rate(self) -> None:
+        assert llm_invoke._estimate_cost("some-unlisted-model", 1_000_000, 0) == pytest.approx(3.0)
