@@ -375,6 +375,27 @@ class TestASilenceIsRecordedOnce:
 
         assert [bool(entry.get("error")) for entry in self._journal(lab)] == [True]
 
+    def test_a_key_quoted_in_the_error_is_masked_in_the_log_line_and_the_journal(
+        self, lab_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A provider's error can quote the key it rejected. The failure line
+        goes straight to the cron log, and the silence entry outlives the
+        outage; neither may carry the key."""
+        lab, state = self._lab(lab_root, monkeypatch)
+
+        def refuse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("Error code: 401 - Incorrect API key provided: sk-fake-quoted-by-provider")
+
+        monkeypatch.setattr(temporal_init, "generate_cycle", refuse)
+
+        assert self._run(lab, state, ["fail"]) == [False]
+
+        masked = "Error code: 401 - Incorrect API key provided: ***REDACTED***"
+        printed = capsys.readouterr().out
+        assert f"❌ Cycle failed for lsd: {masked}" in printed
+        assert "sk-fake-quoted-by-provider" not in printed
+        assert self._journal(lab)[-1]["error"] == masked
+
 
 class TestJournalWritesAreAtomic:
     """A journal is the only copy of a character's history. Appending used to

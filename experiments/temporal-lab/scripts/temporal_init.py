@@ -23,7 +23,7 @@ from characters import (
     substance_characteristics,
 )
 from llm_invoke import generate_cycle
-from logger import daily_cost_summary, lifetime_cost_summary
+from logger import daily_cost_summary, lifetime_cost_summary, redact_text
 
 # Unicode section rule used in the plain-text journal mirror.
 SECTION_RULE = "=" * 50
@@ -208,6 +208,9 @@ class TemporalLab:
         While that is still the last thing in its journal there is nothing to
         add, and the per-day log and cost ledger keep counting every failed
         call. Nothing already written is ever removed.
+
+        The error text is kept redacted: a provider's message can quote the
+        key it rejected, and a journal is data that outlives the outage.
         """
         if journal and journal[-1].get("error"):
             print("   (its journal already ends in silence; not recording it again)")
@@ -227,7 +230,7 @@ class TemporalLab:
                 },
                 "reflections": ["I went somewhere and did not come back with words."],
                 "questions": ["What did I miss?"],
-                "error": str(error),
+                "error": redact_text(str(error)),
             },
         )
 
@@ -247,7 +250,9 @@ class TemporalLab:
         try:
             cycle = generate_cycle(substance, char_info, character, journal, model=model)
         except Exception as e:
-            print(f"❌ Cycle failed for {substance}: {e}")
+            # The cron line sends this straight to a log file, so it gets the
+            # same treatment as everything else that reaches one.
+            print(f"❌ Cycle failed for {substance}: {redact_text(str(e))}")
             self._record_silence(substance, character, journal, e)
             return False
 

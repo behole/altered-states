@@ -16,6 +16,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every 75 minutes, ketamine every 135. A character is now due on the tick a
   whole interval after the slot it last ran in. The lab returns to the volume
   the README documents — about 99 calls a day, from about 83.
+- **A key is only sent to the provider that issued it.** The lab's client
+  chose its key by variable name, so with both keys configured and
+  `LLM_BASE_URL` pointing at OpenRouter it sent the DeepSeek key there. The
+  endpoint now decides whether `DEEPSEEK_API_KEY` or `OPENROUTER_API_KEY` is
+  read, and any other endpoint takes `LLM_API_KEY` alone or refuses.
+- **Provider errors are redacted where the lab keeps them.** The line that
+  reports a failed cycle goes straight to the cron log, and the journal's
+  silence entry keeps the same text; neither was redacted, and a provider's
+  message can quote the key it rejected. Both now pass through the redactor.
 - **The Dose Arcs view draws its phases.** The stylesheet coloured
   `.arc-seg.onset` while the script wrote `arc-seg arc-seg-onset`, so no rule
   ever matched: since the view shipped, every bounded phase was transparent

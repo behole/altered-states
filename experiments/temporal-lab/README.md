@@ -111,7 +111,10 @@ root file is absent. Legacy `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` /
 `LLM_BASE_URL` is unset — DeepSeek-first: when `DEEPSEEK_API_KEY` is set an
 ambient `OPENROUTER_API_KEY` never reroutes the lab to OpenRouter (OpenRouter
 is the fallback only when no DeepSeek key exists, or for an OpenRouter-shaped
-model slug, and explicit `LLM_BASE_URL`/`LLM_API_KEY` always win).
+model slug, and explicit `LLM_BASE_URL`/`LLM_API_KEY` always win). A key is
+only ever sent to the provider that issued it: the endpoint decides whether
+`DEEPSEEK_API_KEY` or `OPENROUTER_API_KEY` is read, and any other endpoint
+(Groq, Google AI Studio, a local server) takes `LLM_API_KEY` alone.
 `LLM_JSON_MODE` toggles native `response_format` (default) vs.
 instruction-only JSON; a 400 on `response_format` auto-retries in prompt
 mode.
