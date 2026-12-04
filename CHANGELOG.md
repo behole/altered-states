@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The lab's error alert no longer fires on a healthy lab.** `check_alerts.py`
+  read a labelled signal as the whole metric: when no series matched
+  `altered_states_llm_calls{status="error"}` exactly it summed every call,
+  the successful ones included — and the lab records each call with a second
+  label, so none ever did. More than five calls and no failures at all
+  raised "Model calls are failing." A labelled signal now sums only the
+  series that carry its labels, as an equality matcher does in PromQL.
 - **A dry run of the eval runner no longer overwrites a capture.** `--dry-run`
   wrote its stub rows to the same default file as a real run
   (`tests/responses/responses-<date>-<model>.jsonl`), so running the free
