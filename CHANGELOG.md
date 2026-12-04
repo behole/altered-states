@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The eval grid lists its substances in one order.** `responses_to_grid.py`
+  knew seven of the eleven substances the eval runner can ask for; the other
+  four came out in whatever order a set handed them over, so a grid built
+  from the same file differed from one run to the next. The list is the
+  runner's, and a test holds the two equal; anything else in a capture (a
+  combo overlay) follows, by name.
 - **The lab's error alert no longer fires on a healthy lab.** `check_alerts.py`
   read a labelled signal as the whole metric: when no series matched
   `altered_states_llm_calls{status="error"}` exactly it summed every call,
