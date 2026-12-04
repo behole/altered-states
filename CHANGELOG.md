@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The lab runs each character on its configured interval.** A cycle finishes
+  a few seconds after the dispatcher tick that started it, and the tick one
+  interval later arrives moments before that interval is up. Judged to the
+  second, no character was ever quite due, so every one slipped a 15-minute
+  slot on every cycle: measured in the cost ledger, the hourly characters ran
+  every 75 minutes, ketamine every 135. A character is now due on the tick a
+  whole interval after the slot it last ran in. The lab returns to the volume
+  the README documents — about 99 calls a day, from about 83.
 - **The Dose Arcs view draws its phases.** The stylesheet coloured
   `.arc-seg.onset` while the script wrote `arc-seg arc-seg-onset`, so no rule
   ever matched: since the view shipped, every bounded phase was transparent
