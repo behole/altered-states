@@ -389,11 +389,14 @@ class TestJournalWritesAreAtomic:
     def test_an_append_keeps_the_journals_existing_permissions(self, lab_root: Path) -> None:
         lab = self._lab(lab_root)
         journal_file = lab.journals_path / "lsd_journal.json"
-        os.chmod(journal_file, 0o640)
+        # The replacement is created 0600 and then given the old file's mode, so
+        # the proof needs a mode that differs from 0600 — an owner-only one,
+        # since a mode that grants group access is not one to write on purpose.
+        os.chmod(journal_file, 0o400)
 
         lab._append_journal("lsd", {"cycle": 1})
 
-        assert stat.S_IMODE(journal_file.stat().st_mode) == 0o640
+        assert stat.S_IMODE(journal_file.stat().st_mode) == 0o400
 
 
 class TestCostEstimate:
