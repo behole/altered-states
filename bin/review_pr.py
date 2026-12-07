@@ -12,7 +12,8 @@ remember to check:
 * a flag added without an entry in `feature_flags.json`, or one removed while
   still referenced;
 * credential-shaped strings in added lines;
-* a data-file deletion (journals and character state are not recoverable).
+* a data file deleted or moved out of the tree that keeps it — journals,
+  character state, captured responses, audio, binary or not.
 
 Output is a markdown report on stdout. `--fail-on blocking` turns blocking
 findings into a non-zero exit, which is how the workflow gates a pull request.
@@ -86,6 +87,8 @@ class FileChange:
     status: str = "modified"
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    # Set when the file arrived at `path` from somewhere else.
+    renamed_from: str = ""
 
     @property
     def is_new(self) -> bool:
@@ -94,6 +97,16 @@ class FileChange:
     @property
     def is_deleted(self) -> bool:
         return self.status == "deleted"
+
+    @property
+    def leaves_irreplaceable(self) -> bool:
+        """A rename that takes data out of the tree that keeps it.
+
+        Moving a journal to another folder under `runtime/journals/` keeps
+        it; moving it to `old/` or `archive/` does not, any more than a
+        deletion would.
+        """
+        return bool(self.renamed_from) and _is_irreplaceable(self.renamed_from) and not _is_irreplaceable(self.path)
 
     @property
     def is_test(self) -> bool:
@@ -136,6 +149,49 @@ def _resolve_change(old_path: str, new_path: str, pending_status: str) -> tuple[
     return new_path, pending_status
 
 
+# One side of a `diff --git` line: quoted when the path holds a character
+# git quotes, bare otherwise. A header names two: where the file was, and
+# where it is.
+_HEADER_SIDE = re.compile(r'"(.+?)"|(\S+)')
+DIFF_HEADER_SIDES = 2
+
+
+def _change_from_header(header: str, status: str) -> FileChange | None:
+    """The change a `diff --git` line names by itself, with no lines in it."""
+    _, _, sides = header.partition("diff --git ")
+    tokens = _HEADER_SIDE.findall(sides)[:DIFF_HEADER_SIDES]
+    if len(tokens) < DIFF_HEADER_SIDES:
+        return None
+    old_path, new_path = (_header_path(quoted or bare) for quoted, bare in tokens)
+    return _change_from_headers(old_path, new_path, status)
+
+
+def _change_from_headers(old_path: str, new_path: str, status: str) -> FileChange:
+    """A section's change, from the two paths it names."""
+    path, resolved = _resolve_change(old_path, new_path, status)
+    return FileChange(path=path, status=resolved, renamed_from=_renamed_from(old_path, path))
+
+
+def _renamed_from(old_path: str, path: str) -> str:
+    """Where a file was before, when that is somewhere other than its path."""
+    return old_path if old_path not in (path, "/dev/null") else ""
+
+
+def _header_path(side: str) -> str:
+    """`a/path` or `b/path` as a header writes it -> `path`."""
+    return side[2:] if side[:2] in ("a/", "b/") else side
+
+
+def _read_hunk_line(change: FileChange | None, line: str) -> None:
+    """A line inside a hunk. Nothing is read until the file is known."""
+    if change is None:
+        return
+    if line.startswith("+"):
+        change.added.append(line[1:])
+    elif line.startswith("-"):
+        change.removed.append(line[1:])
+
+
 def parse_diff(text: str) -> list[FileChange]:
     """Split a unified diff into per-file changes with added/removed lines.
 
@@ -143,14 +199,30 @@ def parse_diff(text: str) -> list[FileChange]:
     addition has ``--- /dev/null``, and a deletion has ``+++ /dev/null``. The
     status header arrives before the ``+++`` line, so it is buffered until the
     path is known.
+
+    A binary file is a fourth shape: git writes one line, ``Binary files …
+    differ``, and no hunks, so no ``+++`` line either. Audio is binary, and a
+    section that was only registered at its ``+++`` line was never a change
+    at all, which left a deleted track outside the rule against deleting
+    data. Such a section is read from its ``diff --git`` header.
     """
     changes: list[FileChange] = []
     current: FileChange | None = None
+    header = ""
     old_path = ""
     pending_status = "modified"
 
+    def record_header_only() -> None:
+        """The section just ended had no ``+++`` line: it is a binary file."""
+        if current is None and header:
+            change = _change_from_header(header, pending_status)
+            if change is not None:
+                changes.append(change)
+
     for line in text.splitlines():
         if line.startswith("diff --git "):
+            record_header_only()
+            header = line
             current = None
             pending_status = "modified"
         elif line.startswith("new file mode"):
@@ -160,14 +232,12 @@ def parse_diff(text: str) -> list[FileChange]:
         elif line.startswith("--- "):
             old_path = _strip_diff_prefix(line, "a/")
         elif line.startswith("+++ "):
-            path, status = _resolve_change(old_path, _strip_diff_prefix(line, "b/"), pending_status)
-            current = FileChange(path=path, status=status)
+            current = _change_from_headers(old_path, _strip_diff_prefix(line, "b/"), pending_status)
             changes.append(current)
-        elif current is not None and line.startswith("+"):
-            current.added.append(line[1:])
-        elif current is not None and line.startswith("-"):
-            current.removed.append(line[1:])
+        else:
+            _read_hunk_line(current, line)
 
+    record_header_only()
     return changes
 
 
@@ -199,16 +269,30 @@ def review(changes: list[FileChange], flag_names: set[str] | None = None) -> lis
     return findings
 
 
+def _is_irreplaceable(path: str) -> bool:
+    return any(path.startswith(prefix) for prefix in IRREPLACEABLE)
+
+
 def _review_file(change: FileChange, tests_changed: bool) -> list[Finding]:
     findings: list[Finding] = []
 
-    if change.is_deleted and any(change.path.startswith(prefix) for prefix in IRREPLACEABLE):
+    if change.is_deleted and _is_irreplaceable(change.path):
         findings.append(
             Finding(
                 BLOCKING,
                 change.path,
                 "deletes data that cannot be regenerated. Journals, character state, "
                 "captured responses, and audio are the only copy of that history.",
+            )
+        )
+
+    if change.leaves_irreplaceable:
+        findings.append(
+            Finding(
+                BLOCKING,
+                change.renamed_from,
+                f"is moved to `{change.path}`, out of the tree that keeps it. It is the only "
+                "copy of that history: leave it where it is, or move it within the same tree.",
             )
         )
 

@@ -29,6 +29,12 @@ TEMPORAL_LAB_MODEL. Key resolution is DeepSeek-first on every surface:
      shape alone does not reroute); set LLM_BASE_URL explicitly for a
      deliberate OpenRouter run.
 
+A key only ever goes to the provider that issued it (_provider_key): the
+endpoint decides which of DEEPSEEK_API_KEY / OPENROUTER_API_KEY is read, and
+any other endpoint (Groq, a local server) takes LLM_API_KEY alone. A
+deliberate OpenRouter run therefore needs an OpenRouter key too — the
+DeepSeek key is never sent there.
+
 Keys load from the repo-root `.env` first (the project convention), falling
 back to `experiments/temporal-lab/.env`; both use override=True, so the
 loaded file beats ambient shell vars deterministically.
@@ -41,6 +47,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, TypedDict, cast
+from urllib.parse import urlparse
 
 from characters import CharacterProfile
 from logger import CallRecord, log_call
@@ -66,6 +73,10 @@ PROMPT_JSON_MODE = "prompt"
 
 # Every cycle must carry these keys before it is accepted.
 REQUIRED_CYCLE_KEYS = frozenset({"emotional_state", "clarity", "integration", "experience", "reflections", "questions"})
+# …and its experience must be whole. The charts and the reports are built on
+# the two numbers, and about one cycle in fifty comes back from the lab's
+# model with a description and nothing else. Such a cycle is retried, not kept.
+REQUIRED_EXPERIENCE_NUMBERS = ("intensity", "novelty")
 
 # Rough $/1M tokens for cost estimation. Update as pricing changes.
 # Input cost first, then output cost. Unknown models use a fallback.
@@ -74,6 +85,10 @@ PRICING_PER_M_TOKENS: dict[str, tuple[float, float]] = {
     "deepseek-v4-pro": (0.50, 2.00),
     "deepseek-reasoner": (0.50, 2.00),
     "deepseek-chat": (0.14, 0.28),
+    # DeepSeek-V4.1-Flash. Peak, cache-miss rates, so an upper bound: off-peak
+    # is half, and the skill text the lab resends on every call is a cache hit.
+    # (api-docs.deepseek.com/quick_start/pricing, as of 2026-11-30)
+    "deepseek-flash": (0.30, 1.20),
     # Groq paid rates (free tier is $0 — the "__free__" row covers it)
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "gpt-oss-120b": (0.15, 0.60),
@@ -201,16 +216,32 @@ Constraints:
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
 
-def _parse_json_response(text: str) -> dict[str, Any]:
-    """Strip common wrappers and parse. Raises on failure."""
+def _unwrapped(text: str) -> str:
+    """Strip common wrappers: code fences, and a sentence before the JSON."""
     cleaned = _FENCE_RE.sub("", text).strip()
     # Sometimes models prepend a sentence before the JSON; grab from first {.
     if not cleaned.startswith("{"):
         i = cleaned.find("{")
         if i >= 0:
             cleaned = cleaned[i:]
-    parsed: dict[str, Any] = json.loads(cleaned)
-    return parsed
+    return cleaned
+
+
+def _is_number(value: Any) -> bool:
+    """True for a JSON number. A bool is an int in Python; the schema asks for a number."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _missing_from_cycle(cycle: dict[str, Any]) -> set[str]:
+    """What a journal entry needs and this parsed cycle lacks."""
+    missing: set[str] = set(REQUIRED_CYCLE_KEYS - cycle.keys())
+    experience = cycle.get("experience")
+    if not isinstance(experience, dict):
+        return missing | {"experience"}
+    if not isinstance(experience.get("description"), str):
+        missing.add("experience.description")
+    missing.update(f"experience.{key}" for key in REQUIRED_EXPERIENCE_NUMBERS if not _is_number(experience.get(key)))
+    return missing
 
 
 def _parse_and_validate(text: str) -> tuple[Cycle | None, str]:
@@ -219,12 +250,14 @@ def _parse_and_validate(text: str) -> tuple[Cycle | None, str]:
     Returns `(cycle, "")` on success or `(None, problem)` on failure.
     """
     try:
-        parsed = _parse_json_response(text)
+        parsed: Any = json.loads(_unwrapped(text))
     except json.JSONDecodeError as e:
         return None, f"JSON parse failure: {e}"
-    missing = REQUIRED_CYCLE_KEYS - set(parsed.keys())
+    if not isinstance(parsed, dict):
+        return None, f"JSON parse failure: the response is a {type(parsed).__name__}, not an object"
+    missing = _missing_from_cycle(parsed)
     if missing:
-        return None, f"missing keys: {missing}"
+        return None, f"missing keys: {sorted(missing)}"
     return cast(Cycle, parsed), ""
 
 
@@ -302,18 +335,40 @@ def _make_client(base_url: str) -> Any:
     except ImportError as e:
         raise RuntimeError("openai SDK not installed. Run: pip install -r requirements.txt") from e
 
-    # Priority mirrors the module docstring: explicit override first, then the
-    # sanctioned default (DeepSeek), then the legacy OpenRouter fallback. An
-    # ambient OPENROUTER_API_KEY therefore never outranks DEEPSEEK_API_KEY.
-    api_key = (
-        os.environ.get("LLM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
-    )
+    # An explicit key always wins. Otherwise the endpoint decides which key is
+    # read, so one is never sent to a provider it was not issued by.
+    api_key = os.environ.get("LLM_API_KEY") or _provider_key(base_url)
     if not api_key:
-        raise RuntimeError(
-            "No API key set. Set DEEPSEEK_API_KEY (or LLM_API_KEY / OPENROUTER_API_KEY) — see .env.example."
-        )
+        wanted = _PROVIDER_KEY_VARS.get(_endpoint_provider(base_url) or "", "LLM_API_KEY")
+        raise RuntimeError(f"No API key for {base_url}. Set {wanted} — see .env.example.")
 
     return OpenAI(base_url=base_url, api_key=api_key)
+
+
+# The two providers that have a key variable of their own.
+_PROVIDER_KEY_VARS = {"openrouter.ai": "OPENROUTER_API_KEY", "deepseek.com": "DEEPSEEK_API_KEY"}
+
+
+def _endpoint_provider(base_url: str) -> str | None:
+    """Which of the providers in ``_PROVIDER_KEY_VARS`` an endpoint is, if any."""
+    host = (urlparse(base_url).hostname or "").lower()
+    for provider in _PROVIDER_KEY_VARS:
+        if host == provider or host.endswith("." + provider):
+            return provider
+    return None
+
+
+def _provider_key(base_url: str) -> str | None:
+    """The key issued by the provider an endpoint belongs to — never another
+    provider's.
+
+    Ranking the variables by name instead handed the DeepSeek key to
+    OpenRouter whenever both keys were set and LLM_BASE_URL named OpenRouter:
+    a credential given away. An endpoint that is neither provider takes only
+    the explicit LLM_API_KEY.
+    """
+    provider = _endpoint_provider(base_url)
+    return os.environ.get(_PROVIDER_KEY_VARS[provider]) if provider else None
 
 
 def _completion_kwargs(model: str, messages: list[dict[str, str]], json_mode: str) -> dict[str, Any]:

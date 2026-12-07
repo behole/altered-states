@@ -30,10 +30,24 @@ if str(_REPO_ROOT) not in sys.path:
 
 from characters import resolve_base_path  # noqa: E402
 
-from altered_states.log_utils import current_trace_id, redact  # noqa: E402
+from altered_states.log_utils import current_trace_id, redact, redact_text  # noqa: E402
 from altered_states.metrics import REGISTRY, flush_metrics  # noqa: E402
 
 LEDGER_FIELDS = ["ts", "substance", "model", "tokens_in", "tokens_out", "cost_usd", "status", "trace_id"]
+
+# What the lab's other scripts may take from here. redact_text is passed on
+# from altered_states.log_utils: this module is where they get their log helpers.
+__all__ = [
+    "CallRecord",
+    "CostSummary",
+    "LifetimeCostSummary",
+    "ModelCost",
+    "daily_cost_summary",
+    "lifetime_cost_summary",
+    "log_call",
+    "record_metrics",
+    "redact_text",
+]
 
 
 class ModelCost(TypedDict):

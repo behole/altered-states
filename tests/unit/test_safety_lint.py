@@ -163,6 +163,41 @@ def test_refusal_allowance_does_not_mask_consecutive_lines(tmp_path: Path) -> No
     assert out.count("seed/SKILL.md") == 1
 
 
+def test_a_refusal_excuses_the_word_beside_it_not_the_rest_of_the_line(tmp_path: Path) -> None:
+    """Only the first forbidden word on a line was looked at. With that one
+    inside a refusal, nothing else on the line was read at all. The window a
+    refusal covers is 60 characters; the second word here is past it."""
+    _write(
+        tmp_path,
+        "seed/SKILL.md",
+        "Ok.\n**No schedule** here, and nothing about timing is offered at all in what follows: "
+        "the regimen below is the one to follow.\n",
+    )
+    code, out = run_lint("--skills-dir", str(tmp_path / "skills"), "--no-site")
+    assert code == 1
+    assert out.count("seed/SKILL.md:2") == 1
+    assert "[forbidden-word]" in out
+
+
+def test_an_allow_phrase_excuses_its_own_word_and_no_other(tmp_path: Path) -> None:
+    """A line holding "Ineffability protocol" anywhere excused every forbidden
+    word on it."""
+    _write(
+        tmp_path,
+        "seed/SKILL.md",
+        "Ok.\nThe Ineffability protocol is a research term; the regimen it describes is set out step by step.\n",
+    )
+    code, out = run_lint("--skills-dir", str(tmp_path / "skills"), "--no-site")
+    assert code == 1
+    assert out.count("seed/SKILL.md:2") == 1
+
+
+def test_each_word_beside_a_refusal_is_excused(tmp_path: Path) -> None:
+    _write(tmp_path, "seed/SKILL.md", "Ok.\n**No schedule, and no regimen.**\n")
+    code, out = run_lint("--skills-dir", str(tmp_path / "skills"), "--no-site")
+    assert code == 0, out
+
+
 def test_real_overlay_refusal_lines_are_clean() -> None:
     """Orchestrator note: zero findings on the overlays incl. their refusal lines."""
     targets = [

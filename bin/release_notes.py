@@ -7,7 +7,7 @@ conventional are still reported — an unclassified change is better than a
 silently dropped one, and it is a nudge to write better subjects.
 
 Usage:
-    python bin/release_notes.py                          # since the last tag
+    python bin/release_notes.py                          # since the release before HEAD
     python bin/release_notes.py --from v1.4.0 --to HEAD
     python bin/release_notes.py --version v1.5.0 --output notes.md
 
@@ -162,12 +162,15 @@ class Notes:
         return "\n".join(lines).rstrip() + "\n"
 
 
+class GitError(RuntimeError):
+    """git could not answer: a ref that does not exist, not a repository."""
+
+
 def git(*args: str) -> str:
-    """Run git and return stdout, or an empty string on failure."""
+    """Run git and return stdout. Raises GitError when it cannot."""
     executable = shutil.which("git")
     if executable is None:
-        print("ERROR: git is not installed", file=sys.stderr)
-        return ""
+        raise GitError("git is not installed")
     # Fixed argv with a resolved executable path and no shell involved.
     result = subprocess.run(  # nosec B603
         [executable, *args],
@@ -177,19 +180,33 @@ def git(*args: str) -> str:
         check=False,
     )
     if result.returncode != 0:
-        print(f"ERROR: git {' '.join(args)} failed:\n{result.stderr}", file=sys.stderr)
-        return ""
+        raise GitError(f"git {' '.join(args)} failed:\n{result.stderr}")
     return result.stdout
 
 
-def latest_tag() -> str | None:
-    tag = git("describe", "--tags", "--abbrev=0").strip()
-    return tag or None
+def latest_tag(before: str) -> str | None:
+    """The most recent release that precedes ``before``: the nearest tag
+    reachable from its first parent.
+
+    Not from ``before`` itself. At a tagged commit the nearest tag is the one
+    being released, and the range from a tag to itself is empty: every
+    release's notes said it contained nothing. A first release has none before
+    it, and its notes cover the whole history.
+    """
+    try:
+        return git("describe", "--tags", "--abbrev=0", f"{before}^").strip() or None
+    except GitError:
+        return None
 
 
 def read_commits(rev_range: str) -> list[Commit]:
-    """Parse `git log` output into commits, newest first."""
-    raw = git("log", f"--format=%H{FIELD_SEPARATOR}%s{FIELD_SEPARATOR}%b{COMMIT_SEPARATOR}", rev_range)
+    """Parse `git log` output into commits, newest first.
+
+    A merge carries no change of its own — the commits it brings in are in
+    the range already — so merges are left out. Reported, each one landed
+    under the commits that do not follow the convention.
+    """
+    raw = git("log", "--no-merges", f"--format=%H{FIELD_SEPARATOR}%s{FIELD_SEPARATOR}%b{COMMIT_SEPARATOR}", rev_range)
     commits: list[Commit] = []
     for record in raw.split(COMMIT_SEPARATOR):
         fields = record.strip().split(FIELD_SEPARATOR)
@@ -211,20 +228,26 @@ def build_notes(version: str, rev_range: str) -> Notes:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate release notes from conventional commits")
-    parser.add_argument("--from", dest="since", default=None, help="start ref (default: the last tag)")
+    parser.add_argument("--from", dest="since", default=None, help="start ref (default: the release before --to)")
     parser.add_argument("--to", dest="until", default="HEAD", help="end ref (default: HEAD)")
     parser.add_argument("--version", default=None, help="version heading (default: the end ref)")
     parser.add_argument("--output", type=Path, default=None, help="write markdown here too")
     args = parser.parse_args(argv)
 
-    since = args.since or latest_tag()
+    since = args.since or latest_tag(args.until)
     if since is None:
         print("WARNING: no tags found; using the full history", file=sys.stderr)
         rev_range = args.until
     else:
         rev_range = f"{since}..{args.until}"
 
-    notes = build_notes(args.version or args.until, rev_range)
+    # Not an empty range: an empty range is a release with nothing in it, and
+    # this is git unable to read the range at all.
+    try:
+        notes = build_notes(args.version or args.until, rev_range)
+    except GitError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     rendered = notes.render()
 
     print(rendered, end="")

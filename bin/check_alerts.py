@@ -53,6 +53,9 @@ COMPARATORS = {
 
 # `name{label="value",label2="value2"} 12.0`
 SERIES_LINE = r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?P<labels>\{.*\})?\s+(?P<value>\S+)$"
+# `label="value"` inside a label set. A value is kept as written, escapes and
+# all, because a signal's labels are written the same way.
+LABEL_PAIR = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
 
 @dataclass(frozen=True)
@@ -158,19 +161,33 @@ def parse_snapshot(text: str) -> dict[str, float]:
     return series
 
 
+def _labels(series_key: str) -> dict[str, str]:
+    """The label set of a series key, as the snapshot wrote it."""
+    _, _, label_text = series_key.partition("{")
+    return dict(LABEL_PAIR.findall(label_text))
+
+
 def lookup(series: dict[str, float], signal: str) -> float | None:
     """Resolve an alert's signal against the snapshot.
 
-    An exact series wins. Otherwise all labelled variants of the same metric are
-    summed, which is what ``sum(a_metric)`` would do in PromQL: an alert on
+    A signal with labels matches every series that carries those labels, as an
+    equality matcher does in PromQL: ``calls{status="error"}`` sums the failed
+    calls of every substance and none of the successful ones. An unlabelled
+    signal is the series of that name, or failing that the sum of its labelled
+    variants, which is what ``sum(a_metric)`` does: an alert on
     `secret_redactions` fires whether the redaction was by field name or by
-    value shape.
+    value shape. A signal that matches no series is absent.
     """
     if signal in series:
         return series[signal]
-    base = signal.split("{", 1)[0]
-    variants = [value for key, value in series.items() if key.split("{", 1)[0] == base]
-    return sum(variants) if variants else None
+    name, _, label_text = signal.partition("{")
+    wanted = dict(LABEL_PAIR.findall(label_text))
+    matched = [
+        value
+        for key, value in series.items()
+        if key.partition("{")[0] == name and (not wanted or wanted.items() <= _labels(key).items())
+    ]
+    return sum(matched) if matched else None
 
 
 def evaluate(alerts: list[Alert], series: dict[str, float], previous: dict[str, int]) -> list[Result]:

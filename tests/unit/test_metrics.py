@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,32 @@ from altered_states.metrics import NAMESPACE, REGISTRY, Registry, dump_json, flu
 @pytest.fixture
 def registry() -> Registry:
     return Registry()
+
+
+# One sample line of the Prometheus text exposition format.
+SAMPLE = re.compile(
+    r"[a-zA-Z_:][a-zA-Z0-9_:]*"
+    r'(?:\{(?:[a-zA-Z_][a-zA-Z0-9_]*="(?:[^"\\]|\\.)*")(?:,(?:[a-zA-Z_][a-zA-Z0-9_]*="(?:[^"\\]|\\.)*"))*\})?'
+    r" (?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|NaN|\+Inf|-Inf)"
+)
+
+
+def _violations(text: str) -> list[str]:
+    """Everything in ``text`` that the Prometheus text parser would reject:
+    a HELP or TYPE line repeated for a metric name, or a malformed sample."""
+    seen: set[tuple[str, str]] = set()
+    problems: list[str] = []
+    for line in text.splitlines():
+        if not line:
+            continue
+        if line.startswith("#"):
+            kind, metric = line.split()[1:3]
+            if (kind, metric) in seen:
+                problems.append(f"second {kind} line for {metric}")
+            seen.add((kind, metric))
+        elif not SAMPLE.fullmatch(line):
+            problems.append(f"malformed sample: {line}")
+    return problems
 
 
 class TestCounters:
@@ -103,6 +130,68 @@ class TestPrometheusRendering:
 
     def test_empty_registry_renders_nothing_but_a_newline(self) -> None:
         assert Registry().render_prometheus() == "\n"
+
+    def test_help_and_type_appear_once_per_metric_family(self) -> None:
+        """A second HELP or TYPE line for a metric name makes Prometheus drop
+        the whole file. The build sets one ``section_enabled`` gauge per flag
+        and used to repeat the type line for each of them."""
+        registry = Registry()
+        for section in ("arc", "diff", "quiz"):
+            registry.gauge("section_enabled", 1, section=section)
+        registry.increment("llm_calls", status="ok")
+        registry.increment("llm_calls", status="error")
+        registry.observe("llm_latency_seconds", 0.2, substance="lsd")
+        registry.observe("llm_latency_seconds", 0.4, substance="dmt")
+        output = registry.render_prometheus()
+        assert output.count("# TYPE altered_states_section_enabled gauge") == 1
+        assert output.count("# TYPE altered_states_llm_calls counter") == 1
+        assert output.count("# HELP altered_states_llm_calls") == 1
+        assert output.count("# TYPE altered_states_llm_latency_seconds summary") == 1
+        assert output.count("section_enabled{") == 3
+        assert _violations(output) == []
+
+    def test_a_metric_without_help_text_gets_a_type_line_only(self) -> None:
+        registry = Registry()
+        registry.gauge("queue_depth", 1, worker="a")
+        registry.gauge("queue_depth", 2, worker="b")
+        assert registry.render_prometheus() == (
+            f"# TYPE {NAMESPACE}_queue_depth gauge\n"
+            f'{NAMESPACE}_queue_depth{{worker="a"}} 1\n'
+            f'{NAMESPACE}_queue_depth{{worker="b"}} 2\n'
+        )
+
+    def test_label_values_are_escaped(self) -> None:
+        registry = Registry()
+        registry.increment("llm_calls", status='the "quoted" one\\n')
+        assert 'status="the \\"quoted\\" one\\\\n"' in registry.render_prometheus()
+
+    def test_every_series_stays_under_its_own_family_header(self) -> None:
+        """A sample may not appear before its family's TYPE line: with
+        families grouped, interleaving them would be a regression."""
+        registry = Registry()
+        registry.increment("build_runs")
+        registry.increment("llm_calls", status="ok")
+        registry.increment("llm_calls", status="error")
+        assert registry.render_prometheus() == (
+            f"# HELP {NAMESPACE}_build_runs Number of site builds executed.\n"
+            f"# TYPE {NAMESPACE}_build_runs counter\n"
+            f"{NAMESPACE}_build_runs 1\n"
+            f"# HELP {NAMESPACE}_llm_calls Outbound LLM API calls.\n"
+            f"# TYPE {NAMESPACE}_llm_calls counter\n"
+            f'{NAMESPACE}_llm_calls{{status="error"}} 1\n'
+            f'{NAMESPACE}_llm_calls{{status="ok"}} 1\n'
+        )
+
+    def test_the_textfile_a_real_build_writes_is_valid_prometheus(self) -> None:
+        import build
+
+        REGISTRY.reset()
+        build.record_content_metrics(
+            build.build_persona_payload(build.load_journals()), {}, build.load_experiments(), build.load_music()
+        )
+        output = REGISTRY.render_prometheus()
+        assert output.count("section_enabled{") == 11
+        assert _violations(output) == []
 
 
 class TestSnapshotAndFlush:

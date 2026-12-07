@@ -26,7 +26,9 @@ def collect_insights(journals_path: Path) -> list[dict[str, Any]]:
     """Compute one insight record per character with enough journal history."""
     insights: list[dict[str, Any]] = []
 
-    for journal_file in journals_path.glob("*_journal.json"):
+    # A directory lists its files in no fixed order, and it differs between
+    # machines. A report read next to yesterday's needs one.
+    for journal_file in sorted(journals_path.glob("*_journal.json")):
         substance = journal_file.stem.replace("_journal", "")
 
         with open(journal_file) as f:
@@ -35,32 +37,48 @@ def collect_insights(journals_path: Path) -> list[dict[str, Any]]:
         if len(journal) < MIN_ENTRIES:
             continue
 
-        # Skip initial entry (has no experience)
-        experiences = [entry for entry in journal if "experience" in entry]
-        if not experiences:
+        # A cycle the journal can speak about. The entry a character starts
+        # with has no experience, and a silence is not a cycle but the
+        # absence of one: the outage journals hold eleven thousand of those.
+        cycles = [entry for entry in journal if isinstance(entry.get("experience"), dict) and not entry.get("error")]
+        if not cycles:
+            continue
+        # A few cycles come back without their numbers. They are cycles, but
+        # they cannot be ranked.
+        measured = [entry for entry in cycles if _has_numbers(entry["experience"])]
+        if not measured:
             continue
 
-        emotions = [entry["emotional_state"] for entry in experiences]
-        unique_emotions = set(emotions)
+        # In the order they first appear, so the report reads the same on
+        # every run.
+        unique_emotions = list(dict.fromkeys(entry["emotional_state"] for entry in cycles))
 
-        most_intense = max(experiences, key=lambda x: x["experience"]["intensity"])
-        most_novel = max(experiences, key=lambda x: x["experience"]["novelty"])
+        most_intense = max(measured, key=lambda x: x["experience"]["intensity"])
+        most_novel = max(measured, key=lambda x: x["experience"]["novelty"])
 
         insights.append(
             {
                 "substance": substance,
-                "cycles": len(experiences),
-                "emotional_range": list(unique_emotions),
+                "cycles": len(cycles),
+                "emotional_range": unique_emotions,
                 "emotional_stability": len(unique_emotions),
                 "most_intense": most_intense["experience"]["description"],
                 "intensity_score": most_intense["experience"]["intensity"],
                 "most_novel": most_novel["experience"]["description"],
                 "novelty_score": most_novel["experience"]["novelty"],
-                "recent_state": experiences[-1]["emotional_state"],
+                "recent_state": cycles[-1]["emotional_state"],
             }
         )
 
     return insights
+
+
+def _has_numbers(experience: dict[str, Any]) -> bool:
+    """True when a cycle carries the intensity and novelty it is ranked by."""
+    return all(
+        isinstance(experience.get(key), (int, float)) and not isinstance(experience.get(key), bool)
+        for key in ("intensity", "novelty")
+    )
 
 
 def character_lines(insights: list[dict[str, Any]]) -> list[str]:
@@ -95,15 +113,15 @@ def cross_character_lines(insights: list[dict[str, Any]]) -> list[str]:
     """Render cross-character patterns and development observations."""
     lines = ["", "Cross-Character Patterns", "-" * 30]
 
-    all_emotions: list[str] = []
-    for insight in insights:
-        all_emotions.extend(insight["emotional_range"])
-
-    emotion_counts = Counter(all_emotions)
+    # Each character's range holds each of its states once, so a count here
+    # is the number of characters that know the state, not how often it came.
+    # Ties break on the name, so the order is not the order of the list.
+    characters_per_state = Counter(state for insight in insights for state in insight["emotional_range"])
+    ranked = sorted(characters_per_state.items(), key=lambda item: (-item[1], item[0]))
 
     lines.append("Most Common Emotional States:")
-    for emotion, count in emotion_counts.most_common(TOP_EMOTIONS):
-        lines.append(f"   {emotion}: {count} occurrences")
+    for emotion, count in ranked[:TOP_EMOTIONS]:
+        lines.append(f"   {emotion}: {count} characters")
 
     lines.extend(["", "Development Observations:"])
     for insight in insights:

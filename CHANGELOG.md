@@ -16,6 +16,281 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now dismisses the earlier bot review it supersedes. Human reviews are never
   dismissed, and the dismissal only runs after the check has re-reviewed the
   new head, so a regression still re-requests changes.
+- **Error tracking scrubs what it sends.** `error_tracking.py` promised
+  credential-shaped data redacted, and scrubbed only a breadcrumb's `data`:
+  its message went out as written, and a captured exception's own text with
+  it. The SDK was also initialised with its default of attaching every stack
+  frame's local variables to a trace, key included. It is now told not to,
+  and every string in an event is scrubbed before it is sent. No Sentry DSN
+  is configured anywhere today, so nothing was leaving; this holds the line
+  for when one is.
+- **A log line scrubs every value it is written from.** `log_event()`
+  redacted strings and the containers it recurses into, and nothing else:
+  an exception passed as `error=`, a set, or any other object reached the
+  log as its text, with a key in it left as it was. No script does this
+  today — the lab was made to scrub its own error text in an earlier
+  change — but it is the natural way to log a failure. Anything that is not
+  a JSON scalar is now scrubbed as the text it is written as. A private key
+  block is a recognised shape too: the pull-request reviewer already
+  treated one as a credential, and the log line did not.
+- **The watcher keeps a change that arrives just after a rebuild, and its
+  one-shot build fails when the build does.** A change that reached
+  `watch.py` within three seconds of a rebuild was noted and then dropped:
+  the snapshot moved on with no rebuild, and the page served the old state
+  until some other file changed. It is now built on the next poll. And
+  `python3 watch.py --build` exits 1 when the build fails; it exited 0
+  whatever the build did.
+- **Documented commands run without any key in their environment.** The
+  AGENTS.md checker strips every provider key, token and secret from the
+  environment of the commands it executes. Its list named two keys nothing
+  in the repository reads any more, and neither of the two it does
+  (`DEEPSEEK_API_KEY`, `LLM_API_KEY`).
+- **The safety lint reads every forbidden word on a line.** The
+  forbidden-word rule (`protocol`, `schedule`, `regimen`, `posology`) looked
+  at the first word on a line only, so when that one sat in a refusal —
+  "No schedule" — nothing else on the line was read. And a line holding
+  "Ineffability protocol" or "clinical protocol" anywhere had every
+  forbidden word on it excused. Each word is now judged on its own: a
+  refusal marker excuses the words within its reach, and an allow phrase
+  excuses the word inside it. No current content changes — the skills and
+  the built page scan clean as before.
+- **The NotebookLM helper recovers from a server restart, and fails when a
+  call fails.** `nlm.py` sent its cached session id on every call and never
+  cleared it, so after the local MCP server restarted every command failed
+  until `bin/.nlm-session` was deleted by hand. A 404 now starts a new
+  session and makes the call once more. And a command exits 1 when the
+  server answers with an error or a tool reports a failure, and when the
+  server is not there at all (one line, not a traceback). Each used to exit 0.
+- **The pull-request reviewer sees binary files.** `review_pr.py` registered
+  a changed file only at its `+++` line, and git writes none for a binary
+  file: one `Binary files … differ` line instead. A deleted track — audio is
+  binary, and the rule against deleting data names it — was not a change at
+  all, and the gate let the pull request through. A binary section is now
+  read from its header. A data file moved out of the tree that keeps it (a
+  journal renamed into `old/`) is blocking as well, whether or not its
+  content changed.
+- **A release's notes list what the release contains.** `release_notes.py`
+  started its range at the nearest tag, and at a tagged commit that is the
+  tag being released: the range ran from a tag to itself, and every
+  release's notes said "No user-visible changes in this range" — as the
+  published v1.0.0 does. A release now covers the commits since the release
+  before it, and a first release covers the whole history.
+- **Release notes fail loudly when git does, and no longer list merges.** A
+  ref that does not exist printed an error and then wrote notes for an
+  empty release, exiting 0; it now exits 2 and writes nothing. And a merge
+  commit, which carries no change of its own, is no longer reported as a
+  commit that does not follow the convention, where every "Merge pull
+  request #N" had been landing.
+- **The eval grid lists its substances in one order.** `responses_to_grid.py`
+  knew seven of the eleven substances the eval runner can ask for; the other
+  four came out in whatever order a set handed them over, so a grid built
+  from the same file differed from one run to the next. The list is the
+  runner's, and a test holds the two equal; anything else in a capture (a
+  combo overlay) follows, by name.
+- **The lab's error alert no longer fires on a healthy lab.** `check_alerts.py`
+  read a labelled signal as the whole metric: when no series matched
+  `altered_states_llm_calls{status="error"}` exactly it summed every call,
+  the successful ones included — and the lab records each call with a second
+  label, so none ever did. More than five calls and no failures at all
+  raised "Model calls are failing." A labelled signal now sums only the
+  series that carry its labels, as an equality matcher does in PromQL.
+- **A dry run of the eval runner no longer overwrites a capture.** `--dry-run`
+  wrote its stub rows to the same default file as a real run
+  (`tests/responses/responses-<date>-<model>.jsonl`), so running the free
+  probe after a real capture replaced the day's answers — often the only
+  copy — with placeholders. A dry run now defaults to
+  `tests/responses/dry-run-<date>-<model>.jsonl`, and it refuses, with exit
+  code 2, to write over any file that holds something other than dry-run
+  stubs.
+- **A cycle is kept only whole.** About one cycle in fifty came back from the
+  lab's model with an experience that was only a description — no intensity,
+  no novelty — and the lab wrote it to the journal as a cycle. The schema
+  check now reaches the experience's own fields, and the call is made again.
+  The insights report and the dashboard, which read those numbers straight off
+  an entry, no longer crash on the ones already in the journals. The report
+  also stops counting a silence as a cycle, lists a character's states in a
+  fixed order, and counts a shared state by characters rather than calling
+  the count occurrences. Its sections and its ranking no longer follow the
+  order the directory happens to list its files in, which differs between
+  machines.
+- **The lab runs each character on its configured interval.** A cycle finishes
+  a few seconds after the dispatcher tick that started it, and the tick one
+  interval later arrives moments before that interval is up. Judged to the
+  second, no character was ever quite due, so every one slipped a 15-minute
+  slot on every cycle: measured in the cost ledger, the hourly characters ran
+  every 75 minutes, ketamine every 135. A character is now due on the tick a
+  whole interval after the slot it last ran in. The lab returns to the volume
+  the README documents — about 99 calls a day, from about 83.
+- **A key is only sent to the provider that issued it.** The lab's client
+  chose its key by variable name, so with both keys configured and
+  `LLM_BASE_URL` pointing at OpenRouter it sent the DeepSeek key there. The
+  endpoint now decides whether `DEEPSEEK_API_KEY` or `OPENROUTER_API_KEY` is
+  read, and any other endpoint takes `LLM_API_KEY` alone or refuses.
+- **Provider errors are redacted where the lab keeps them.** The line that
+  reports a failed cycle goes straight to the cron log, and the journal's
+  silence entry keeps the same text; neither was redacted, and a provider's
+  message can quote the key it rejected. Both now pass through the redactor.
+- **The Dose Arcs view draws its phases.** The stylesheet coloured
+  `.arc-seg.onset` while the script wrote `arc-seg arc-seg-onset`, so no rule
+  ever matched: since the view shipped, every bounded phase was transparent
+  and the timeline was five labels over an empty strip. The track's outline
+  was a hard-coded black as well, invisible in the dark theme.
+- **An open phase that is not last is marked where it falls.** Ketamine's
+  skill states no ascent, so the build leaves that phase open. Every open
+  phase was drawn as the trailing band — after the afterglow — and then
+  hidden beneath it. One that is not last is now a narrow hatched marker
+  between its neighbours (hover, tap or focus reads what it is); an open last
+  phase, ibogaine's "days to weeks" afterglow, keeps its band.
+- **Phase names stay readable.** Where a phase is a sliver — an onset of
+  seconds — its label was wider than the phase, so the track clipped it at
+  its edge and the next phase painted over it; the view's default read "on".
+  Labels are layered above the segments and slid just inside the track and
+  off their neighbour, again when the track is resized.
+- **The selected substance stays highlighted.** The dose-arc tabs share the
+  experiments view's `exp-tab` class, and `showExperiment` toggled every such
+  tab in the document. It unhighlighted the arc's substance at start-up,
+  before anyone had chosen one, and again on every experiment switch. It now
+  toggles only its own. Switching substance also clears the detail panel that
+  the previous one left behind.
+- **A failed cycle no longer buries a character's journal.** A failed cycle
+  leaves the character due, so a dead key or an empty balance failed it again
+  on every run, and each of those appended a full "silence" entry — about 960
+  a day across ten characters on a 15-minute cron. One dead key left roughly
+  115,000 of them. The character now remembers the silence once — while that
+  entry is the last thing in its journal, later failures add nothing — and the
+  per-day log and cost ledger still count every failed call. Nothing already
+  written is removed.
+- **Lab journals are written atomically.** Appending rewrote the whole JSON
+  file in place, so a crash mid-write, or two runs overlapping, could leave
+  the only copy of a character's history truncated. Each append is now written
+  beside the file and swapped in; an interrupted one leaves the previous file
+  whole and no temporary behind.
+- **The rebuild log is no longer written twice.** `bin/rebuild-and-deploy.sh`
+  logged its own messages with `tee` while the crontab line redirected its
+  output into the same file, so every line appeared twice. The script now
+  owns its log — stderr included — and its crontab line discards its output.
+- **The music section plays again.** Every one of the 30 songs was silent in
+  production. Cloudflare Pages builds from the git commit, and the deploy
+  copies of the audio (`site/music/*/*.mp3`) were git-ignored, so they were
+  never in it; the Pages fallback answered each track's URL with the home page
+  as `200 text/html`, and the player swallowed the error. The MP3s are now
+  tracked — byte-identical to `experiments/music/*/audio/`, so git stores each
+  file once — and `site/music/.gitignore` is gone. Three guards keep it that
+  way: `tests/unit/test_music_audio.py` fails on an advertised track that is
+  missing, empty, untracked, or matched by an ignore rule; `build.py` refuses
+  to publish a player it cannot serve audio for; and a CI step checks every
+  advertised URL against the commit. The stale `site/index.html` entry in the
+  root `.gitignore` is removed too — an ignore rule does nothing to a tracked
+  file but stops `git add site/` from ever re-adding an untracked one.
+- **A track is only advertised when its audio exists.** `load_music()` built a
+  URL from a declared `audio_file` whether or not the file was there; it now
+  logs `build.music_audio_missing` and advertises nothing.
+- **Music player.** Pausing and resuming restarts nothing — it used to build a
+  fresh element on every click, so a resumed track began at 0:00 and each
+  click stacked another seek listener on the same control. Switching tracks
+  tears the previous element down with its listener. Audio that will not load
+  is reported in the player (`unavailable`, disabled, with the reason as its
+  tooltip) instead of failing silently. The time label shows position and
+  total; the seek bar waits for metadata. A lyrics card's toggle keeps saying
+  "lyrics" after it is opened. Tracks without audio show no live button.
+- **Chat.** A saved custom base URL or model survives a reload: the settings
+  were re-read and overwritten with the provider's defaults on every load and
+  save, which blanked the `custom` provider entirely. A reply is filed under
+  the persona it was addressed to — it used to land in whichever conversation
+  was on screen when it arrived, under that persona's name. A relative base
+  URL is refused before any request: the blank `custom` provider used to POST
+  the visitor's API key to this site's own origin. An API error now really
+  falls back to a demo line, as the message always said it did. 2C-B has demo
+  responses; it could only ever answer `...`. An empty conversation shows the
+  typing indicator.
+- **Blocked storage no longer blanks the page.** In a sandboxed or cross-origin
+  frame, or with storage blocked, `localStorage` throws — and one unguarded
+  access at the top level of the page script aborted it before anything
+  rendered. All storage access is guarded, and the theme is applied in
+  `<head>` so dark-mode visitors no longer see a light flash first.
+- **Every value the page interpolates into markup is escaped.** Journal state
+  fields, titles, names and badges reached `innerHTML` raw; they are
+  model-generated text, and the chat keeps a visitor's API key in this
+  origin's storage. The track URL is no longer interpolated into an inline
+  handler (the player is addressed by index), and a test rejects any new
+  unescaped `${…}`.
+- **Model-generated text cannot close a `<script>` block.** `render_page()`
+  embedded the journal, experiment, music, persona and flag payloads with bare
+  `json.dumps`; one `</script>` anywhere in them would have ended the data
+  block and taken every interactive feature down. All twelve embedding sites
+  now go through `build.json_for_script()`, which emits `<`, `>`, `&`,
+  U+2028 and U+2029 as escapes and round-trips exactly.
+- **A correct quiz answer is outlined green.** The picked option was always
+  marked `quiz-option-picked-wrong`, and that rule is declared after the
+  correct one, so a right answer rendered red while the text said "correct!".
+- **The experiments gallery opens on the newest run.** `load_experiments()`
+  sorted by filename, whose shape is `<prompt-slug>-<date>`, so the default
+  tab was one of the oldest prompts and a June run sat fourth. It now sorts by
+  the header's `> Run:` timestamp, falling back to the filename stamp.
+- **The metrics textfile is valid Prometheus.** `# TYPE` (and `# HELP`) were
+  emitted once per series; a second one for a metric name makes Prometheus
+  drop the whole file. They are emitted once per family, and label values are
+  escaped. The committed page's textfile went from 25 type lines to 15.
+- **A failed cycle no longer erases a persona's state.** `get_persona_state()`
+  read the raw last journal entry; a failed cycle appends one that carries no
+  state, so every persona read `unknown` after a bad run. The state now comes
+  from the last successful cycle. The golden snapshot recorded the defect for
+  Psilocybin (`unknown` for a persona whose last real state is `settled`) and
+  is re-snapshotted for that one value.
+- **Share cards left in the other format are cleaned up.** The card format
+  depends on whether Pillow imports, and cleanup only knew the active one, so
+  an SVG from a no-Pillow build outlived every later PNG build — including the
+  flag-off path, which promises the directory holds no cards.
+- **`watch.py --build` builds and does not deploy.** Its docstring and usage
+  text always said "one-shot build only"; the code called `build_and_deploy()`,
+  so regenerating the site also published it.
+- **The golden re-snapshot procedure can no longer corrupt a snapshot.**
+  Running the documented `UPDATE_GOLDEN_SNAPSHOTS=1 pytest …` used to let the
+  module's seeded-mutation guards write their seeded payloads over the
+  snapshot that had just been regenerated. The guards now always compare.
+- **The page says eleven.** The hero, the counter tag, the `<title>` and the
+  About copy hardcoded "Ten" after 2C-B became the 11th persona; the count is
+  built from the payload. "Recent Journal Excerpts" stripes its cards by list
+  position instead of by `Math.random()`, and an unknown experiment index or
+  persona id no longer throws.
+### Changed
+- **The lab's cost ledger prices `deepseek-flash`.** The model was missing from
+  the price table and fell back on a generic rate about eight times its real
+  cost, so the daily summary reported roughly $3 a day for a lab spending
+  about $0.33. It is now priced from DeepSeek's published peak, cache-miss
+  rates — an upper bound, since off-peak is half price and the skill prefix
+  the lab resends is a cache hit. The lab's cron section also names the
+  interpreter it needs, says to pause the line while a key is dead, and lists
+  the model.
+- **`bin/rebuild-and-deploy.sh` builds from current code and fails loudly.**
+  It fetches and fast-forwards the base branch before building, and exits
+  non-zero if it cannot — a clone that was never fetched rebuilt months-old
+  code on every run and still logged "No site changes to push". It builds with
+  `make build`, the pinned recipe; plain `python3 build.py` rewrote all eleven
+  committed share cards with another Pillow's bytes each run. Its change gate
+  sees untracked output, so a first-ever substance page publishes on its own.
+  It returns the checkout to the branch it found even when `gh` fails part way,
+  and reports every failure as an `ERROR:` line.
+- **CI's "complete document" check matches the shape of a template marker.**
+  It grepped for four of the thirty-nine markers the templates carry, so
+  thirty-five unreplaced ones passed. A second step asserts that every track
+  the built page advertises is committed and non-empty.
+### Added
+- **Behavioural tests for the page's own JavaScript.** The template's inline
+  script is what runs in the browser and had no build step or test.
+  `tests/fixtures/site_script_runner.js` runs it — and the quiz's guess
+  handler — under Node against a small stand-in DOM;
+  `tests/unit/test_site_script.py` asserts what it renders, which audio
+  element the player keeps, under which persona a reply is filed, and that
+  every id a page script looks up exists in a built page. Node ships on CI
+  runners; the tests skip only on a machine that has neither CI nor node.
+- `tests/unit/test_music_audio.py` (advertised audio is real, committed, and
+  not ignored), `tests/unit/test_json_for_script.py` (hostile text survives as
+  data), and `tests/unit/test_rebuild_and_deploy.py` (the cron script, run for
+  real against a throwaway repository with a local `origin` and a stand-in
+  `gh`). `build.json_for_script()` and `build.experiment_run_time()`.
+
+---
 
 ## [1.0.0] — 2026-11-01
 ### Changed

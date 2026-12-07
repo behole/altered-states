@@ -10,7 +10,7 @@ runs on every push — a documented command that stops working is a broken build
 
 Two things share one checkout:
 
-1. **A data project.** Markdown "skill" files describe how ten substances alter
+1. **A data project.** Markdown "skill" files describe how eleven substances alter
    cognition. A build script turns journals, experiment outputs, and generated
    music into a single static page under `site/`.
 2. **A small Python codebase.** The build, the watcher, an eval runner that
@@ -65,10 +65,19 @@ because the committed PNG bytes come from that exact Pillow version.
 
 ## Rules that will bite you
 
-### 1. `site/index.html` is generated
+### 1. `site/` is generated — and every byte of it is committed
 
 Edit `site/index.template.html`. `make build` rewrites `index.html`. A pull
 request that hand-edits the built file gets reverted by the next cron rebuild.
+
+Production is Cloudflare Pages building from the commit, so whatever the page
+references has to be tracked: **nothing under `site/` may be git-ignored.**
+The MP3s under `site/music/` — the deploy copies of the experiment audio, and
+byte-identical to it, so git stores each file once — are tracked on purpose.
+They were ignored once, the deploy answered every track's URL with the index
+page as `200 text/html`, and no song played. `tests/unit/test_music_audio.py`
+fails on an advertised track that is missing, empty, untracked, or ignored,
+and the build itself refuses to publish a player it cannot serve audio for.
 
 ### 2. Dry-run before you call a model
 
@@ -81,7 +90,9 @@ TEMPORAL_LAB_DRY_RUN=1 python3 experiments/temporal-lab/scripts/temporal_init.py
 ```
 
 Tests never hit the network. If you add a code path that does, put a dry-run
-switch in front of it.
+switch in front of it. `python3 watch.py --build` builds once, does not
+deploy, and exits 1 when the build fails; only the bare `python3 watch.py`
+publishes from the watcher.
 
 ### 3. No secrets in logs, ever
 
@@ -113,6 +124,16 @@ lines of code.
 checks a function returns a non-`None` value is noise. Assert the actual
 contract: the exact string emitted, the exact exit code, the mutation that did
 or did not happen.
+
+The page's own JavaScript is held to the same rule. `tests/unit/test_site_script.py`
+runs the real script out of `site/index.template.html` — and the scripts of the
+sections that carry their own (the quiz's guess handler, the dose-arc view) —
+under Node against a small stand-in DOM
+(`tests/fixtures/site_script_runner.js`), and asserts what it writes to the
+page and which audio element it keeps. Add to it rather than pinning a
+template string. Node ships on CI runners; those tests skip only on a machine
+that has neither CI nor node. Every `${…}` the page interpolates into markup
+must be escaped or explicitly allowlisted there.
 
 ### 7. Skills are validated, not hand-inspected
 

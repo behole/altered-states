@@ -117,6 +117,21 @@ class TestExecutableClaims:
 
         assert check_agents_md._resolved_argv("python bin/x.py")[0] == sys.executable
 
+    def test_a_documented_command_runs_without_any_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The list named two keys nothing in the repository reads any more,
+        and neither of the two it does. A key added later is covered the day
+        it is added."""
+        secrets = ("DEEPSEEK_API_KEY", "LLM_API_KEY", "SOME_FUTURE_API_KEY", "GITHUB_TOKEN", "SENTRY_DSN")
+        for name in secrets:
+            monkeypatch.setenv(name, "not-a-real-value")
+        monkeypatch.setenv("PATH", "/usr/bin")
+
+        env = check_agents_md._clean_env()
+
+        assert not set(secrets) & env.keys()
+        assert env["PATH"] == "/usr/bin"
+        assert env[check_agents_md.CHILD_MARKER] == "1"
+
 
 class TestFullDocument:
     def test_committed_agents_md_is_accurate(self) -> None:
