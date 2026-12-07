@@ -149,7 +149,7 @@ jobs:
             bin/requirements.lock \
             experiments/music/requirements.lock \
             experiments/temporal-lab/requirements.lock; do
-            venv=".audit-venv-$(basename "$lock" .lock)"
+            venv=".audit-venv-${lock//\//-}"
             uv venv "$venv" --python 3.11
             uv pip install --python "$venv/bin/python" -r "$lock"
             pip-audit --path "$("$venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
