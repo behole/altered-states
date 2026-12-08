@@ -22,7 +22,7 @@ from characters import (
     resolve_base_path,
     substance_characteristics,
 )
-from llm_invoke import generate_cycle
+from llm_invoke import describe_endpoint, generate_cycle, resolve_config
 from logger import daily_cost_summary, lifetime_cost_summary, redact_text
 
 # Unicode section rule used in the plain-text journal mirror.
@@ -312,8 +312,11 @@ def _print_usage() -> None:
     print("\nSubstances: " + ", ".join(available_substances()))
     print("\nStorage path (override with ALTERED_STATES_TEMPORAL_PATH):")
     print(f"  {resolve_base_path()}")
-    model = os.environ.get("LLM_MODEL") or os.environ.get("TEMPORAL_LAB_MODEL", "deepseek-v4-pro (default)")
+    # What a run would actually ask for, and of whom: the host alone, since
+    # an endpoint can carry credentials in its URL.
+    model, base_url, _json_mode = resolve_config(None)
     print(f"\nModel: {model}")
+    print(f"Endpoint: {describe_endpoint(base_url)}")
     if os.environ.get("TEMPORAL_LAB_DRY_RUN"):
         print("⚠️  TEMPORAL_LAB_DRY_RUN is set — calls will return stubs.")
 

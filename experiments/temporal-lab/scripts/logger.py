@@ -43,6 +43,7 @@ __all__ = [
     "LifetimeCostSummary",
     "ModelCost",
     "daily_cost_summary",
+    "ledger_path",
     "lifetime_cost_summary",
     "log_call",
     "record_metrics",
@@ -115,6 +116,11 @@ def _logs_dir() -> Path:
     return d
 
 
+def ledger_path() -> Path:
+    """The append-only ledger every call is written to."""
+    return _logs_dir() / "cost-ledger.csv"
+
+
 def _metrics_target() -> Path:
     """Prometheus textfile next to the runtime state for this lab instance."""
     target = resolve_base_path() / "metrics" / "altered-states.prom"
@@ -142,9 +148,9 @@ def log_call(record: CallRecord) -> None:
     with open(log_path, "a") as f:
         f.write(json.dumps(entry) + "\n")
 
-    ledger_path = _logs_dir() / "cost-ledger.csv"
-    new = not ledger_path.exists()
-    with open(ledger_path, "a", newline="") as f:
+    ledger = ledger_path()
+    new = not ledger.exists()
+    with open(ledger, "a", newline="") as f:
         writer = csv.writer(f)
         if new:
             writer.writerow(LEDGER_FIELDS)
@@ -176,7 +182,7 @@ def daily_cost_summary(date: str | None = None) -> CostSummary:
     """Return totals for a given YYYY-MM-DD (default: today)."""
     target = date or datetime.now().strftime("%Y-%m-%d")
     totals: CostSummary = {"date": target, "calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
-    for row in _read_ledger(_logs_dir() / "cost-ledger.csv"):
+    for row in _read_ledger(ledger_path()):
         if not row["ts"].startswith(target):
             continue
         totals["calls"] += 1
@@ -196,7 +202,7 @@ def lifetime_cost_summary() -> LifetimeCostSummary:
         "cost_usd": 0.0,
         "by_model": {},
     }
-    for row in _read_ledger(_logs_dir() / "cost-ledger.csv"):
+    for row in _read_ledger(ledger_path()):
         totals["calls"] += 1
         totals["tokens_in"] += int(row["tokens_in"] or 0)
         totals["tokens_out"] += int(row["tokens_out"] or 0)

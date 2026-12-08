@@ -11,6 +11,14 @@ Usage:
     python run-ten-ways.py "Write a letter to your younger self."
     python run-ten-ways.py "What is grief?" --output experiments/same-prompt/output/
     python run-ten-ways.py "Tell me something true." --dry-run
+
+Which provider, which key, and which model are settled the way the temporal
+lab settles them (altered_states.llm_provider): OpenCode Go when
+OPENCODE_API_KEY is set, otherwise DeepSeek, otherwise OpenRouter for a key
+of its own or an OpenRouter-shaped model slug. The endpoint decides which key
+is sent, so one provider's is never handed to another; OpenCode Go is told
+who is calling (User-Agent) and which character is speaking
+(x-opencode-session, one per substance).
 """
 
 import argparse
@@ -22,13 +30,28 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
-SKILL_ROOT = Path(__file__).resolve().parents[2] / "skills"
-DEFAULT_MODEL = os.environ.get("TEMPORAL_LAB_MODEL", "deepseek-v4-pro")
+# Run directly, this script has only its own directory on sys.path. Add the
+# repository root, as the temporal lab's scripts do, so the shared
+# `altered_states` package resolves.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from altered_states import llm_provider  # noqa: E402
+
+SKILL_ROOT = _REPO_ROOT / "skills"
+# The model asked for when nothing names one, everywhere but OpenCode Go,
+# which defaults to the model the temporal lab runs.
+LEGACY_DEFAULT_MODEL = "deepseek-v4-pro"
+# How this client names itself to a provider that asks (OpenCode Go).
+APP_ID = "altered-states-same-prompt/1.0"
+MAX_TOKENS = 8192
 
 # Output filenames are slugified prompts, truncated to keep paths readable.
 MAX_FILENAME_STEM = 40
@@ -185,35 +208,60 @@ _load_dotenv()
 # ---------------------------------------------------------------------------
 
 
+def resolve_config(model: str | None) -> tuple[str, str]:
+    """The (model, base_url) a run uses: the temporal lab's rules.
+
+    Read here and not at import, once the ``.env`` files have loaded — a model
+    set only there used to be ignored, because the default was frozen before
+    the file was read.
+    """
+    named = model or os.environ.get("LLM_MODEL") or os.environ.get("TEMPORAL_LAB_MODEL")
+    base_url = os.environ.get("LLM_BASE_URL") or llm_provider.default_provider(os.environ, named or "").base_url
+    if named is None:
+        on_go = llm_provider.provider_for(base_url).name == llm_provider.OPENCODE_GO.name
+        named = llm_provider.GO_DEFAULT_MODEL if on_go else LEGACY_DEFAULT_MODEL
+    return llm_provider.model_for(base_url, named), base_url
+
+
 def invoke_model(
     messages: list[dict[str, str]],
-    model: str = DEFAULT_MODEL,
+    model: str,
     temperature: float = 0.85,
+    base_url: str = "",
+    substance: str | None = None,
 ) -> tuple[str, int, int]:
-    """Call the DeepSeek chat-completions API. Returns (text, tokens_in, tokens_out)."""
+    """Call a chat-completions endpoint. Returns (text, tokens_in, tokens_out).
+
+    The endpoint decides which key is read, so one is never sent to a provider
+    it was not issued by. One conversation per substance: the same character
+    that speaks for it in the temporal lab.
+    """
     try:
         # Imported lazily so --dry-run works without the SDK installed.
         from openai import OpenAI  # noqa: PLC0415
     except ImportError as e:
         raise RuntimeError("openai SDK not installed. Run: pip install openai") from e
 
-    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    base_url = base_url or resolve_config(model)[1]
+    api_key = llm_provider.api_key(base_url)
     if not api_key:
         raise RuntimeError(
-            "DEEPSEEK_API_KEY not set. Load the repo-root .env with "
+            f"{llm_provider.provider_for(base_url).key_var} not set. Load the repo-root .env with "
             "`set -a; source .env; set +a` (fallback: experiments/temporal-lab/.env), then retry."
         )
 
     client = OpenAI(
-        base_url="https://api.deepseek.com/v1",
+        base_url=base_url,
         api_key=api_key,
+        timeout=llm_provider.REQUEST_TIMEOUT_SECONDS,
+        default_headers=llm_provider.headers(base_url, APP_ID, f"same-prompt/{substance or 'unassigned'}"),
     )
 
     resp = client.chat.completions.create(
         model=model,
         messages=messages,
         temperature=temperature,
-        max_tokens=8192,
+        max_tokens=MAX_TOKENS,
     )
     text = resp.choices[0].message.content or ""
     tokens_in = resp.usage.prompt_tokens if resp.usage else 0
@@ -243,14 +291,19 @@ def compile_markdown(
     prompt: str,
     results: list[dict[str, Any]],
     output_path: Path,
+    model: str,
 ) -> None:
-    """Compile all responses into a single markdown file."""
+    """Compile all responses into a single markdown file.
+
+    ``model`` goes in the run header as the model that actually answered — the
+    site reads that line to tell captures apart.
+    """
 
     ts = datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = [
         "# Same Prompt, Ten Ways",
         f'> "{prompt}"',
-        f"> Run: {ts} | Model: {DEFAULT_MODEL}",
+        f"> Run: {ts} | Model: {model}",
         "> Per-substance sweet-spot intensity (see script source for mapping)",
         "",
         "---",
@@ -296,7 +349,16 @@ def compile_markdown(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Same-prompt-ten-ways: one prompt, 10 altered-state voices.")
     parser.add_argument("prompt", help="The prompt to send to all 10 substances.")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Model to use (default: {DEFAULT_MODEL})")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Model to use (default: TEMPORAL_LAB_MODEL, else deepseek-v4.1-flash on OpenCode Go, deepseek-v4-pro elsewhere)",
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="OpenAI-compatible endpoint (default: the temporal lab's rules — OpenCode Go, DeepSeek, OpenRouter)",
+    )
     parser.add_argument(
         "--output",
         "-o",
@@ -343,6 +405,7 @@ def run_substance(
     model: str,
     temperature: float,
     dry_run: bool,
+    base_url: str = "",
 ) -> dict[str, Any] | None:
     """Run one substance and return its result row (None if skipped or failed)."""
     display, emoji = SUBSTANCE_DISPLAY[substance]
@@ -365,7 +428,9 @@ def run_substance(
         tokens_in = tokens_out = 0
     else:
         try:
-            response, tokens_in, tokens_out = invoke_model(messages, model=model, temperature=temperature)
+            response, tokens_in, tokens_out = invoke_model(
+                messages, model=model, temperature=temperature, base_url=base_url, substance=substance
+            )
         except Exception as e:
             elapsed = time.time() - start
             print(f"FAILED ({e}) [{elapsed:.1f}s]")
@@ -393,8 +458,14 @@ def main() -> int:
 
     output_file = output_path_for(args.prompt, args.output, dry_run=args.dry_run)
 
+    model, base_url = resolve_config(args.model)
+    if args.base_url:
+        base_url = args.base_url
+        model = llm_provider.model_for(base_url, model)
+
     print(f'  Prompt: "{args.prompt}"')
-    print(f"  Model: {args.model}")
+    print(f"  Model: {model}")
+    print(f"  Endpoint: {llm_provider.provider_for(base_url).name} ({urlparse(base_url).hostname})")
     print(f"  Substances: {len(substances)}")
     print(f"  Output: {output_file}")
     print(f"  Dry-run: {args.dry_run}")
@@ -403,7 +474,9 @@ def main() -> int:
     total_start = time.time()
     results = [
         result
-        for result in (run_substance(s, args.prompt, args.model, args.temperature, args.dry_run) for s in substances)
+        for result in (
+            run_substance(s, args.prompt, model, args.temperature, args.dry_run, base_url) for s in substances
+        )
         if result is not None
     ]
 
@@ -412,7 +485,7 @@ def main() -> int:
     print(f"  Done: {len(results)}/{len(substances)} succeeded in {total_elapsed:.1f}s")
 
     if results:
-        compile_markdown(args.prompt, results, output_file)
+        compile_markdown(args.prompt, results, output_file, model)
 
     return 0 if len(results) == len(substances) else 1
 

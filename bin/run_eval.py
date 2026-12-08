@@ -3,12 +3,26 @@
 Run altered-states evals: fire each prompt through every substance skill
 in parallel and capture raw responses to JSONL (schema: tests/responses/README.md).
 
-Provider: DeepSeek via the OpenAI-compatible chat-completions endpoint
-(https://api.deepseek.com/v1), the same SDK shape as the other two model surfaces
-(experiments/same-prompt/run-ten-ways.py and the temporal lab's llm_invoke.py).
-The auth gate is ``DEEPSEEK_API_KEY``; it is read from the environment (load the
-repo-root ``.env`` the usual way: ``set -a; source .env; set +a``). There is no
-Anthropic/OpenRouter path: ambient OPENROUTER_API_KEY never reroutes this runner.
+Provider: any OpenAI-compatible chat-completions endpoint, the same SDK shape as
+the other two model surfaces (experiments/same-prompt/run-ten-ways.py and the
+temporal lab's llm_invoke.py). Which one is settled by altered_states.llm_provider:
+OpenCode Go (https://opencode.ai/inference/go/openai/v1) when ``OPENCODE_API_KEY``
+is set, otherwise DeepSeek (https://api.deepseek.com/v1) as before; ``--base-url``
+names any other. The endpoint decides which key is read, so one provider's key
+is never sent to another. Keys come from the environment (load the repo-root
+``.env`` the usual way: ``set -a; source .env; set +a``). An ambient
+OPENROUTER_API_KEY never reroutes this runner: OpenRouter is reached only by
+naming it in ``--base-url``.
+
+OpenCode Go is told who is calling: this runner's own ``User-Agent`` and, in
+``x-opencode-session``, one session id for the run (Go refuses a client that
+sends neither). No request may run longer than 180 seconds.
+
+A manifest records the endpoint it was reviewed against (``base_url``), and a
+run is refused if the environment has since moved it elsewhere. On OpenCode Go
+the dollars in a manifest and a ledger entry are list-price value — the unit
+the plan's allowance is counted in — not a bill; a zero-priced model books $0,
+which is why a manifest also carries a ceiling on its number of runs.
 
 Manifest-before-run (budget guardrail, VAL-EVAL-012): a real run first writes
 its spend manifest with ``--write-manifest`` (sidecar ``<out>.manifest.json``
@@ -18,7 +32,7 @@ it, and the actual run then re-validates the manifest against this exact
 invocation and the cumulative ledger (``docs/evals/spend-ledger.jsonl``) before
 any API call. On completion the run appends ONE manifest-annotated real-run
 ledger entry with its actual cost (computed from returned ``usage`` tokens at
-DeepSeek list pricing). A crash after some API calls fired still appends an
+the endpoint's list pricing). A crash after some API calls fired still appends an
 annotated partial entry (whatever tokens completed) in a ``finally`` block, so
 cumulative spend is never under-counted. Dry-run writes neither a manifest nor
 a ledger row, so its contribution to cumulative spend is always 0.
@@ -49,11 +63,14 @@ Interpreter: run with the repo's pinned interpreter, ``.venv/bin/python3``
 (Python 3.13, relative to the repo root); any system ``python3`` >= 3.10 with
 the locked deps importable works identically.
 
-Default model: ``deepseek-chat`` (``DEFAULT_MODEL``; override with ``--model``).
+Default model, when ``--model`` is not given: ``deepseek-v4.1-flash`` on
+OpenCode Go, ``deepseek-chat`` on DeepSeek.
 
 Usage:
+  OPENCODE_API_KEY=... bin/run_eval.py
   DEEPSEEK_API_KEY=... bin/run_eval.py
   DEEPSEEK_API_KEY=... bin/run_eval.py --substances psilocybin,lsd --concurrency 4
+  OPENROUTER_API_KEY=... bin/run_eval.py --base-url https://openrouter.ai/api/v1 --model <id>
   bin/run_eval.py --dry-run                   # enumerate + write stub JSONL, no API calls; its own
                                               # default file (tests/responses/dry-run-<date>-<model>.jsonl),
                                               # and it never overwrites a real capture
@@ -75,16 +92,15 @@ if str(REPO_ROOT) not in sys.path:
     # Running `bin/run_eval.py` puts only bin/ on sys.path.
     sys.path.insert(0, str(REPO_ROOT))
 
-from altered_states import eval_budget  # noqa: E402  (repo root is injected first)
+from altered_states import eval_budget, llm_provider  # noqa: E402  (repo root is injected first)
 from altered_states.error_tracking import capture_exception, init_error_tracking  # noqa: E402
-from altered_states.log_utils import log_event, trace_context  # noqa: E402
+from altered_states.log_utils import current_trace_id, log_event, trace_context  # noqa: E402
 from altered_states.metrics import REGISTRY, flush_metrics  # noqa: E402
 
 ManifestError = eval_budget.ManifestError
 
 # Imported lazily inside make_client() so --dry-run works without the SDK
-# installed. AsyncOpenAI targets any OpenAI-compatible endpoint; here the
-# endpoint is as ever DeepSeek's.
+# installed. AsyncOpenAI targets any OpenAI-compatible endpoint.
 SUBSTANCES = [
     "psilocybin",
     "lsd",
@@ -147,8 +163,14 @@ EXIT_USAGE_ERROR = 2
 RETRY_ATTEMPTS = 3
 BACKOFFS_SEC = (2, 8)
 
-DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
-DEFAULT_MODEL = "deepseek-chat"
+# The model asked for when --model is not given, per provider. OpenCode Go
+# defaults to the model the temporal lab runs; DeepSeek keeps its own.
+DEFAULT_MODELS: dict[str, str] = {
+    "opencode-go": llm_provider.GO_DEFAULT_MODEL,
+    "deepseek": "deepseek-chat",
+}
+# How this client names itself to a provider that asks (OpenCode Go).
+APP_ID = "altered-states-eval/1.0"
 
 # deepseek-chat answers need a few hundred tokens; the reasoning model
 # (deepseek-v4-pro) can burn the whole budget on reasoning and return an empty
@@ -234,17 +256,36 @@ def build_row(run: EvalRun, model: str, text: str | None, notes: str | None = No
     return row
 
 
-def make_client() -> Any:
-    """Build the DeepSeek client (OpenAI SDK shape).
+def default_base_url() -> str:
+    """The endpoint when --base-url is not given.
 
-    DEEPSEEK_API_KEY is the only key this runner reads: an ambient
-    OPENROUTER_API_KEY in the environment must never silently reroute it.
+    OpenCode Go when its key is set, otherwise DeepSeek — the project's order,
+    with OpenRouter left out on purpose: an ambient OPENROUTER_API_KEY must
+    never silently reroute this runner.
     """
-    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    if os.environ.get("OPENCODE_API_KEY"):
+        return llm_provider.OPENCODE_GO_BASE_URL
+    return llm_provider.DEEPSEEK_BASE_URL
+
+
+def default_model(base_url: str) -> str:
+    """The model when --model is not given: the one that endpoint defaults to."""
+    return DEFAULT_MODELS.get(llm_provider.provider_for(base_url).name, DEFAULT_MODELS["deepseek"])
+
+
+def make_client(base_url: str | None = None) -> Any:
+    """Build the chat client for an endpoint (OpenAI SDK shape).
+
+    The endpoint decides which key is read — OPENCODE_API_KEY, DEEPSEEK_API_KEY,
+    OPENROUTER_API_KEY, or LLM_API_KEY for any other endpoint — so a key for
+    another provider in the environment is never sent to this one.
+    """
+    base_url = base_url or default_base_url()
+    api_key = llm_provider.api_key(base_url)
     if not api_key:
+        wanted = llm_provider.provider_for(base_url).key_var
         raise RuntimeError(
-            "ERROR: DEEPSEEK_API_KEY not set in environment. Load the repo-root "
-            ".env (set -a; source .env; set +a) and retry."
+            f"ERROR: {wanted} not set in environment. Load the repo-root .env (set -a; source .env; set +a) and retry."
         )
     try:
         from openai import AsyncOpenAI  # noqa: PLC0415  (lazy: --dry-run needs no SDK)
@@ -252,7 +293,13 @@ def make_client() -> Any:
         raise RuntimeError(
             "ERROR: the openai SDK is not installed in this interpreter. Run `uv pip install -r bin/requirements.lock`."
         ) from exc
-    return AsyncOpenAI(base_url=DEEPSEEK_BASE_URL, api_key=api_key)
+    return AsyncOpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=llm_provider.REQUEST_TIMEOUT_SECONDS,
+        # One conversation per run: every request of the run speaks for it.
+        default_headers=llm_provider.headers(base_url, APP_ID, f"eval/{current_trace_id() or 'untraced'}"),
+    )
 
 
 def _reasoning_tokens(usage: Any) -> int:
@@ -266,6 +313,18 @@ def _reasoning_tokens(usage: Any) -> int:
     return int(getattr(details, "reasoning_tokens", 0) or 0) if details is not None else 0
 
 
+def model_output_cap(model: str) -> int | None:
+    """The most output tokens a model may be asked for, or None when undocumented.
+
+    OpenCode Go's catalog is the source for its models; DeepSeek's API
+    reference for the ones it serves.
+    """
+    if model in MODEL_OUTPUT_TOKEN_CAP:
+        return MODEL_OUTPUT_TOKEN_CAP[model]
+    go_model = llm_provider.GO_MODELS.get(model)
+    return go_model.max_output_tokens if go_model else None
+
+
 def retry_max_tokens(model: str) -> int:
     """The worst-case (budget-raise retry) output budget for a model.
 
@@ -273,7 +332,7 @@ def retry_max_tokens(model: str) -> int:
     a retry request can never exceed what the provider accepts. This same
     value is what the pre-run manifest records as its ``max_tokens`` ceiling.
     """
-    cap = MODEL_OUTPUT_TOKEN_CAP.get(model)
+    cap = model_output_cap(model)
     if cap is None:
         raise ManifestError(f"no documented output cap for model {model!r}")
     return min(DEFAULT_MAX_TOKENS * 4, cap)
@@ -523,14 +582,15 @@ async def execute_runs(
     """Run every eval, streaming rows to disk. Returns a process exit code.
 
     ``manifest`` is the pre-validated spend manifest this run was authorized
-    against; the run's actuals (returned usage tokens × DeepSeek list pricing)
-    are appended to ``ledger_path`` as one manifest-annotated real-run entry
-    when the run completes. If the run crashes after the loop started — even
+    against; the run's actuals (returned usage tokens × the endpoint's list
+    pricing) are appended to ``ledger_path`` as one manifest-annotated real-run
+    entry when the run completes. If the run crashes after the loop started — even
     with zero completed rows — a ``finally`` block still appends an annotated
     partial entry (``partial: true``, zero-actual when no usage was counted),
     so cumulative spend is never under-counted.
     """
-    client = make_client()
+    base_url = manifest.get("base_url") or default_base_url()
+    client = make_client(base_url)
     sem = asyncio.Semaphore(concurrency)
 
     done = 0
@@ -569,13 +629,14 @@ async def execute_runs(
             output_relpath=os.path.relpath(out_path, REPO_ROOT),
             output_abspath=str(out_path),
             partial=done < len(runs),
+            base_url=base_url,
         )
         eval_budget.append_ledger(ledger_path, entry)
         if done < len(runs):
             # Annotate the crash loudly: the entry above is partial.
             log_event("eval.partial_ledger", level="WARNING", runs_done=done, runs_total=len(runs))
 
-    actual_cost = eval_budget.estimate_cost_from_tokens(model, total_tokens_in, total_tokens_out)
+    actual_cost = eval_budget.estimate_cost_from_tokens(model, total_tokens_in, total_tokens_out, base_url)
     log_event(
         "eval.complete",
         runs=done,
@@ -589,6 +650,7 @@ async def execute_runs(
     print(f"\n→ done. {done} runs, {errors} errors.")
     print(f"  tokens: in={total_tokens_in:,}  out={total_tokens_out:,}")
     print(f"  actual spend: ${actual_cost:.6f}  → ledger {os.path.relpath(ledger_path, REPO_ROOT)}")
+    print(f"  endpoint: {base_url}")
     print(f"  {out_path}")
     return 0 if errors == 0 else 1
 
@@ -621,11 +683,41 @@ def _manifest_for_args(args: argparse.Namespace, runs_len: int, run_kind: str) -
         concurrency=args.concurrency,
         command_line=command_line,
         num_runs=runs_len,
+        base_url=args.base_url,
     )
     manifest["spec_key"] = eval_budget.spec_key(
         args.model, runs_len, args.concurrency, args.exchange, args.prompts, command_line
     )
     return manifest
+
+
+def _manifest_no_longer_matches(
+    manifest: dict[str, Any], args: argparse.Namespace, runs_len: int, command_line: str
+) -> str | None:
+    """Why a reviewed manifest no longer describes this run, or None.
+
+    The invocation has to be the one that was reviewed, and it has to be
+    calling the endpoint it was reviewed against: the environment can move the
+    endpoint between the review and the run — a key added to the shell, or
+    removed from it. A manifest written before endpoints were recorded was
+    reviewed against DeepSeek's, the only one there was.
+    """
+    if manifest.get("spec_key") != eval_budget.spec_key(
+        args.model, runs_len, args.concurrency, args.exchange, args.prompts, command_line
+    ):
+        return (
+            "ERROR: the sidecar manifest does not match this invocation (model/runs/concurrency/out changed).\n"
+            "       Regenerate it with `--write-manifest` and re-review."
+        )
+    reviewed_for = manifest.get("base_url") or llm_provider.DEEPSEEK_BASE_URL
+    if reviewed_for != args.base_url:
+        return (
+            f"ERROR: the sidecar manifest was reviewed for {reviewed_for}, and this run would call "
+            f"{args.base_url}.\n"
+            "       The environment has moved the endpoint — a key was added or removed. "
+            "Regenerate it with `--write-manifest` and re-review."
+        )
+    return None
 
 
 def _gate_manifest(args: argparse.Namespace, runs_len: int, out_path: Path) -> tuple[str, dict[str, Any] | None] | int:
@@ -648,10 +740,16 @@ def _gate_manifest(args: argparse.Namespace, runs_len: int, out_path: Path) -> t
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         print(f"→ manifest written: {os.path.relpath(manifest_path, REPO_ROOT)}")
         print(
+            f"  endpoint={manifest['base_url']} ({manifest['provider']})  model={manifest['model']}  "
+            f"runs={manifest['num_runs']}"
+        )
+        print(
             f"  max_requests={manifest['max_requests']} (worst case incl. retries)  "
             f"max_tokens={manifest['max_tokens']} (worst-case retry ceiling; first attempt {DEFAULT_MAX_TOKENS})  "
             f"estimated=${manifest['estimated_cost_usd']:.4f} of ${manifest['total_cap_usd']:.2f} cap"
         )
+        if manifest["provider"] == llm_provider.OPENCODE_GO.name:
+            print("  On OpenCode Go the dollars are list-price value, the unit of the plan's allowance — not a bill.")
         print("  REVIEW the manifest, then start the run WITHOUT --write-manifest.")
         return "written", None
     try:
@@ -659,14 +757,9 @@ def _gate_manifest(args: argparse.Namespace, runs_len: int, out_path: Path) -> t
     except eval_budget.ManifestError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    if manifest.get("spec_key") != eval_budget.spec_key(
-        args.model, runs_len, args.concurrency, args.exchange, args.prompts, command_line
-    ):
-        print(
-            "ERROR: the sidecar manifest does not match this invocation (model/runs/concurrency/out changed).\n"
-            "       Regenerate it with `--write-manifest` and re-review.",
-            file=sys.stderr,
-        )
+    moved = _manifest_no_longer_matches(manifest, args, runs_len, command_line)
+    if moved:
+        print(moved, file=sys.stderr)
         return 3
     try:
         remaining = eval_budget.enforce_pre_run_budget(manifest, eval_budget.REPO_LEDGER_PATH)
@@ -714,9 +807,9 @@ async def main_async(args: argparse.Namespace) -> int:
     if mode == "written" or manifest is None:
         return 0
 
-    # Gate before anything is written: DEEPSEEK_API_KEY must be resolvable.
+    # Gate before anything is written: the endpoint's key must be resolvable.
     try:
-        make_client()
+        make_client(args.base_url)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -740,7 +833,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--prompts", default="tests/prompts.json", help="path to prompts JSON (default: tests/prompts.json)"
     )
     ap.add_argument("--substances", default="all", help="comma-separated list or 'all' (default: all)")
-    ap.add_argument("--model", default=DEFAULT_MODEL, help="DeepSeek model ID (default: deepseek-chat)")
+    ap.add_argument(
+        "--model",
+        default=None,
+        help="model ID (default: deepseek-v4.1-flash on OpenCode Go, deepseek-chat on DeepSeek)",
+    )
+    ap.add_argument(
+        "--base-url",
+        default=None,
+        help=(
+            "OpenAI-compatible endpoint (default: OpenCode Go when OPENCODE_API_KEY is set, "
+            "otherwise https://api.deepseek.com/v1)"
+        ),
+    )
     ap.add_argument("--concurrency", type=int, default=8, help="max parallel API calls (default: 8)")
     ap.add_argument("--exchange", type=int, default=1, help="exchange number for phase calc (default: 1 = onset)")
     ap.add_argument(
@@ -761,8 +866,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse an argument list and settle what was left to the environment.
+
+    ``--base-url`` takes the environment's answer when not given, and
+    ``--model`` follows the endpoint it will be asked of — so the default model
+    is always one that endpoint serves.
+    """
+    args = _build_parser().parse_args(argv)
+    if args.base_url is None:
+        args.base_url = default_base_url()
+    if args.model is None:
+        args.model = default_model(args.base_url)
+    return args
+
+
 def main() -> int:
-    args = _build_parser().parse_args()
+    args = parse_args()
     try:
         return asyncio.run(main_async(args))
     except KeyboardInterrupt:

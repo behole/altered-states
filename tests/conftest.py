@@ -71,7 +71,13 @@ def journal_entry() -> dict[str, object]:
 
 @pytest.fixture
 def lab_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An isolated temporal-lab runtime directory, wired via the env override."""
+    """An isolated temporal-lab runtime directory, wired via the env override.
+
+    Every test that calls the lab's scripts — even only to read a summary —
+    asks for this. Without it they resolve the working tree's own ``runtime/``,
+    and a test that writes there overwrites the real ledger: one that forgot
+    replaced it with a few hundred fake rows.
+    """
     root = tmp_path / "runtime"
     root.mkdir()
     monkeypatch.setenv("ALTERED_STATES_TEMPORAL_PATH", str(root))

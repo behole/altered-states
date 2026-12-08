@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from altered_states import eval_budget
+from altered_states import eval_budget, llm_provider
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+GO_URL = llm_provider.OPENCODE_GO_BASE_URL
+DEEPSEEK_URL = llm_provider.DEEPSEEK_BASE_URL
 
 
 def _manifest(**overrides: object) -> dict[str, object]:
@@ -67,6 +70,14 @@ class TestManifestSchema:
         with pytest.raises(eval_budget.ManifestError, match="run_kind"):
             eval_budget.validate_manifest(_manifest(run_kind="live"))
 
+    def test_a_run_over_the_size_ceiling_is_refused(self) -> None:
+        # Dollars stop bounding a run once a zero-priced model is on it; the
+        # number of requests does not.
+        assert eval_budget.MAX_NUM_RUNS == 500
+        eval_budget.validate_manifest(_manifest(num_runs=eval_budget.MAX_NUM_RUNS))
+        with pytest.raises(eval_budget.ManifestError, match="per-run ceiling"):
+            eval_budget.validate_manifest(_manifest(num_runs=eval_budget.MAX_NUM_RUNS + 1))
+
     def test_load_manifest_rejects_missing_and_corrupt_files(self, tmp_path: Path) -> None:
         with pytest.raises(eval_budget.ManifestError, match="not found"):
             eval_budget.load_manifest(tmp_path / "absent.manifest.json")
@@ -91,6 +102,29 @@ class TestEstimatedCost:
         prices = eval_budget.DEEPSEEK_PRICING["deepseek-chat"]
         cost = eval_budget.estimate_cost_from_tokens("deepseek-chat", 1000, 2000)
         assert cost == pytest.approx(1000 * prices["input"] + 2000 * prices["output"])
+
+    def test_a_go_endpoint_is_priced_from_the_go_catalog_at_its_peak_rate(self) -> None:
+        assert eval_budget.pricing_for("deepseek-v4.1-flash", GO_URL) == pytest.approx(
+            {"input": 0.30e-6, "output": 1.20e-6}
+        )
+
+    def test_the_same_id_is_priced_by_the_endpoint_it_is_asked_of(self) -> None:
+        on_deepseek = eval_budget.estimate_cost_per_call("deepseek-v4-pro", 1_000_000, DEEPSEEK_URL)
+        on_go = eval_budget.estimate_cost_per_call("deepseek-v4-pro", 1_000_000, GO_URL)
+
+        assert on_deepseek == pytest.approx(3.00)
+        assert on_go == pytest.approx(3.96)
+
+    def test_a_zero_priced_go_model_costs_nothing_and_is_not_refused(self) -> None:
+        assert eval_budget.estimate_cost_from_tokens("beam-contributor", 1_000_000, 1_000_000, GO_URL) == 0.0
+
+    def test_a_model_the_endpoint_does_not_list_is_refused(self) -> None:
+        # DeepSeek's chat id is not a Go model, and a Go model is not on
+        # DeepSeek's table: neither is ever estimated from the other's prices.
+        with pytest.raises(eval_budget.ManifestError, match="pricing table"):
+            eval_budget.estimate_cost_per_call("deepseek-chat", 100, GO_URL)
+        with pytest.raises(eval_budget.ManifestError, match="pricing table"):
+            eval_budget.estimate_cost_per_call("beam-contributor", 100, DEEPSEEK_URL)
 
 
 class TestLedger:
@@ -173,6 +207,42 @@ class TestPreRunBudget:
         assert entry["actual_cost_usd"] > 0
         assert "partial" not in entry
 
+    def test_a_ledger_entry_names_its_provider_and_prices_by_endpoint(self) -> None:
+        entry = eval_budget.build_ledger_entry(
+            manifest=_manifest(model="deepseek-v4-pro"),
+            model="deepseek-v4-pro",
+            prompt_tokens=1_000_000,
+            output_tokens=0,
+            output_relpath="tests/responses/go.jsonl",
+            base_url=GO_URL,
+        )
+        legacy = eval_budget.build_ledger_entry(
+            manifest=_manifest(),
+            model="deepseek-chat",
+            prompt_tokens=1,
+            output_tokens=1,
+            output_relpath="tests/responses/deepseek.jsonl",
+        )
+
+        assert entry["provider"] == "opencode-go"
+        assert entry["actual_cost_usd"] == pytest.approx(1.32)
+        # An entry that names no endpoint is DeepSeek's, as every entry was.
+        assert legacy["provider"] == "deepseek"
+
+    def test_a_manifest_records_the_endpoint_it_was_priced_against(self) -> None:
+        manifest = eval_budget.build_manifest(
+            run_kind="real",
+            model="beam-contributor",
+            max_tokens=1000,
+            max_requests=10,
+            concurrency=4,
+            command_line="bin/run_eval.py --base-url " + GO_URL,
+            num_runs=5,
+            base_url=GO_URL,
+        )
+        assert (manifest["base_url"], manifest["provider"]) == (GO_URL, "opencode-go")
+        assert manifest["estimated_cost_usd"] == 0.0
+
     def test_partial_crash_entry_stays_annotated_and_chargeable(self, tmp_path: Path) -> None:
         """Scrutiny fix: a crash-persisted entry is a valid annotated real row."""
         ledger = tmp_path / "spend-ledger.jsonl"
@@ -203,7 +273,7 @@ class TestPreRunBudget:
         assert entry["output"] == "/tmp/val-eval-abs.jsonl"
 
 
-RUNNER_NAMES = ("run_eval", "run-ten-ways", "llm_invoke")
+RUNNER_NAMES = ("run_eval", "run-ten-ways", "llm_invoke", "probe-models")
 
 
 class TestCommittedManifestAndLedgerFiles:
@@ -268,12 +338,16 @@ class TestCommandListProof:
 class TestTestSuiteNeverReadsALiveKey:
     """VAL-EVAL-013 (2): test code only ever mentions env-var NAME constants."""
 
+    # DeepSeek is absent on purpose: tests assert fake sentinels for it after
+    # loading a stand-in .env. No test does that for the others.
+    PROVIDER_KEYS = "OPENCODE_API_KEY|ANTHROPIC_API_KEY|OPENROUTER_API_KEY"
+
     def test_no_test_fetches_a_real_provider_key(self) -> None:
         offenders: list[str] = []
         for test_file in (REPO_ROOT / "tests").rglob("*.py"):
             for i, line in enumerate(test_file.read_text().splitlines(), start=1):
                 # setenv/delenv with literal names is the dry-run/gate pattern;
                 # reading a real value via os.environ[...] is not.
-                if re.search(r"os\.environ\[[\"'](ANTHROPIC_API_KEY|OPENROUTER_API_KEY)", line):
+                if re.search(rf"os\.environ\[[\"']({self.PROVIDER_KEYS})", line):
                     offenders.append(f"{test_file.relative_to(REPO_ROOT)}:{i}")
         assert not offenders, "tests fetching live provider keys:\n" + "\n".join(offenders)

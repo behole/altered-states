@@ -63,7 +63,10 @@ _SECRET_VALUES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bsk-or-v1-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.IGNORECASE),
+    # A bearer token is whatever follows up to whitespace, across the whole
+    # alphabet RFC 6750 allows: a key with no known prefix is most likely to
+    # surface in exactly this position, in a header an error message quoted.
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{8,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     # A private key, header to footer; or from the header to the end of the

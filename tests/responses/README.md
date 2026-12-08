@@ -29,8 +29,11 @@ custom `--prompts` JSON file containing only the prompts you want.
 ## Manifest-annotated real runs
 
 Every real run writes a `*.manifest.json` sidecar before any API call is
-fired, and appends its actuals (at DeepSeek list pricing) to
-`docs/evals/spend-ledger.jsonl`; cumulative real spend is capped at $5.00.
+fired, and appends its actuals (at the endpoint's list pricing — on OpenCode
+Go that is the unit of the plan's allowance, not a bill) to
+`docs/evals/spend-ledger.jsonl`; cumulative real spend is capped at $5.00. A
+manifest records the endpoint it was reviewed against, and a run is refused if
+the environment has since moved it; no manifest may hold more than 500 runs.
 
 ## Why this exists
 

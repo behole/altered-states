@@ -256,6 +256,7 @@ known_first_party = [
     "bin",
     "characters",
     "cadence",
+    "dispatch",
     "extract_insights",
     "logger",
     "llm_invoke",

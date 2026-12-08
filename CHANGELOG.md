@@ -267,6 +267,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   It grepped for four of the thirty-nine markers the templates carry, so
   thirty-five unreplaced ones passed. A second step asserts that every track
   the built page advertises is committed and non-empty.
+- **No request outlives 180 seconds, and a refused key is not retried.** The
+  temporal lab and the eval runner built their clients with the SDK's
+  600-second default, and one lab call held a cron dispatch for 45 minutes
+  under it. A request refused for who we are — 401 or 403, a wrong key or a
+  plan the model is not on — was asked three times per character on every
+  tick; it is logged once and raised.
+- **The eval runner follows the endpoint, and its manifest records which
+  one.** `bin/run_eval.py` calls OpenCode Go when `OPENCODE_API_KEY` is set
+  and DeepSeek otherwise, takes `--base-url` for any other endpoint, and its
+  default model follows the endpoint it will be asked of. A spend manifest
+  records the `base_url` and `provider` it was reviewed against, and a run is
+  refused if the environment has moved the endpoint since. Prices come from
+  the endpoint's table — OpenCode Go at its weekday peak rate — and no
+  manifest may hold more than 500 runs, because dollars stop bounding a run
+  once a zero-priced model is on it. OpenRouter is still never a default.
+- **`LLM_API_KEY` is for custom endpoints only.** The lab sent an explicit
+  `LLM_API_KEY` to whatever endpoint was resolved, so a key left over from a
+  Groq run could ride to DeepSeek with it. A known provider is now sent its
+  own key and nothing else; an endpoint that is none of them takes
+  `LLM_API_KEY`, as before.
+- **The same-prompt experiment reads its model when it runs, and names it in
+  what it writes.** `run-ten-ways.py` froze its default model at import,
+  before the `.env` files were read, so a model set only there was ignored.
+  And the compiled markdown's run header — which the site reads to tell
+  captures apart — carried the default, whatever had answered.
 ### Added
 - **Behavioural tests for the page's own JavaScript.** The template's inline
   script is what runs in the browser and had no build step or test.
@@ -281,6 +306,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   data), and `tests/unit/test_rebuild_and_deploy.py` (the cron script, run for
   real against a throwaway repository with a local `origin` and a stand-in
   `gh`). `build.json_for_script()` and `build.experiment_run_time()`.
+- **OpenCode Go is the project's model provider, and one module decides which
+  provider is called.** `altered_states/llm_provider.py` settles the
+  endpoint, the key and the headers for every surface that calls a model —
+  the temporal lab, `bin/run_eval.py` and
+  `experiments/same-prompt/run-ten-ways.py`. While `OPENCODE_API_KEY` is set
+  they all call the plan's endpoint, where its models cost no per-call
+  dollars; the lab keeps the model it ran on DeepSeek (`deepseek-flash`, asked
+  for there as `deepseek-v4.1-flash`), so a configured lab moves without its
+  model line changing. OpenCode serves a client that is not its own only when
+  the client names itself: every call carries this project's own `User-Agent`
+  and a session id per conversation. A key is sent only to the provider that
+  issued it, and nothing moves until the key is set — a lab on DeepSeek runs
+  exactly as it did.
+- **A probe for choosing a model.** `experiments/temporal-lab/scripts/probe-models.py`
+  asks a model for one cycle of a character, with the request the dispatcher
+  would send, and prints what comes back. It journals nothing, though each
+  call is a real one and lands in the ledger. `--list` shows the OpenCode Go
+  catalog against what the repository can price, `--usage` what the plan has
+  used, and `--dry-run` reaches nothing. The zero-priced Go models are not
+  made the lab's default: none has been shown to hold up on this workload, and
+  the journals they would write are append-only.
+- **The lab's dispatcher cannot run away.** `run-all-cycles.py` takes an
+  operating-system lock (`dispatch.py`), so a cron tick that lands on a
+  dispatcher still running stands aside instead of asking about the same
+  characters again. It makes no more calls in a day than
+  `TEMPORAL_LAB_MAX_CALLS_PER_DAY` allows (300 by default; a full day is
+  about 100), the failed ones included, and a run is cut short once two
+  cycles fail in a row — the characters left stay due. The lab's ledger holds
+  346,971 failed calls, about 3,000 a day for a week in November 2026 against
+  a dead key and a dead endpoint.
+### Security
+- **Every provider key is redacted by its name, and a bearer token is
+  scrubbed whole.** `OPENCODE_API_KEY` joins the names `log_utils` treats as
+  credentials — OpenCode documents no shape for its keys, so the name is the
+  one thing that recognises one. The `Bearer` pattern stopped at the first
+  `+`, `/` or `=` a token carried and left the rest of it in the log.
+  `runbooks/credential-leak.md` covers rotating an OpenCode key, and states
+  the standing rule that no key of this project's goes into the page: the
+  site's chat is bring-your-own-key, a browser cannot call OpenCode Go, and
+  publishing the key would breach the provider's terms.
 
 ---
 

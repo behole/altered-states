@@ -328,7 +328,9 @@ gated by two artifacts managed by `altered_states/eval_budget.py`:
    `bin/run_eval.py --write-manifest`): one JSON object per run —
    `run_kind`, `model`, `max_tokens`, `max_concurrent_requests`,
    `max_requests` (worst case including retries), estimated cost per request
-   and total (DeepSeek list pricing, rounded UP, caching discounts ignored),
+   and total (the endpoint's list pricing, rounded UP, caching discounts
+   ignored; OpenCode Go at its weekday peak rate), the `base_url` and `provider`
+   it was reviewed against, `num_runs`,
    a `total_cap_usd` of **<= $5.00**, and the exact command line. Review the
    sidecar BEFORE starting the run; `bin/run_eval.py` (real-run mode) refuses
    to fire anything without a manifest that matches the invocation and fits

@@ -1,4 +1,5 @@
-"""Unit tests for the DeepSeek/OpenAI-SDK shaped eval runner.
+"""Unit tests for the OpenAI-SDK shaped eval runner: provider by endpoint,
+manifest before run, retries, ledger.
 
 All fixtures are recorded in-memory objects shaped like the OpenAI SDK
 response tree — no network is ever touched.
@@ -81,6 +82,14 @@ class FakeClient:
         self.chat.completions = completions
 
 
+@pytest.fixture(autouse=True)
+def no_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which endpoint a run calls follows the keys present, so every test
+    starts from none and sets the one it means — whatever the machine has."""
+    for name in ("OPENCODE_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     slept: list[float] = []
@@ -102,28 +111,170 @@ def run_async(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
+GO_URL = "https://opencode.ai/inference/go/openai/v1"
+DEEPSEEK_URL = "https://api.deepseek.com/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+# FAKE, non-secret sentinels, one per provider.
+GO_KEY = "fake-opencode-eval-sentinel"
+DEEPSEEK_KEY = "sk-fake-deepseek-eval-sentinel"
+OPENROUTER_KEY = "sk-or-fake-openrouter-eval-sentinel"
+
+
+def spy_client(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Replace the SDK's AsyncOpenAI with one that records its constructor kwargs."""
+    captured: dict[str, Any] = {}
+
+    class Spy:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    import openai
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Spy)
+    return captured
+
+
 class TestMakeClient:
     def test_custom_base_url_and_key_are_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        captured: dict[str, Any] = {}
-
-        class Spy:
-            def __init__(self, **kwargs: Any) -> None:
-                captured.update(kwargs)
-
-        import openai
-
-        monkeypatch.setattr(openai, "AsyncOpenAI", Spy)
-        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
         run_eval.make_client()
-        assert captured["base_url"] == "https://api.deepseek.com/v1"
-        assert captured["api_key"] == "sk-test"
+        assert captured["base_url"] == DEEPSEEK_URL
+        assert captured["api_key"] == DEEPSEEK_KEY
 
     def test_openrouter_key_alone_is_never_enough(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("OPENROUTER_API_KEY", OPENROUTER_KEY)
         with pytest.raises(RuntimeError) as excinfo:
             run_eval.make_client()
         assert "DEEPSEEK_API_KEY" in str(excinfo.value)
+
+    def test_the_key_goes_to_the_endpoint_that_issued_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+        monkeypatch.setenv("OPENROUTER_API_KEY", OPENROUTER_KEY)
+
+        run_eval.make_client(GO_URL)
+        assert (captured["base_url"], captured["api_key"]) == (GO_URL, GO_KEY)
+        run_eval.make_client(DEEPSEEK_URL)
+        assert (captured["base_url"], captured["api_key"]) == (DEEPSEEK_URL, DEEPSEEK_KEY)
+        run_eval.make_client(OPENROUTER_URL)
+        assert (captured["base_url"], captured["api_key"]) == (OPENROUTER_URL, OPENROUTER_KEY)
+
+    def test_an_endpoint_without_its_key_names_it_rather_than_borrows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+
+        with pytest.raises(RuntimeError, match="OPENCODE_API_KEY"):
+            run_eval.make_client(GO_URL)
+        with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+            run_eval.make_client("https://api.groq.com/openai/v1")
+        assert captured == {}
+
+    def test_go_is_told_who_is_calling_and_which_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Go refuses a client that sends neither its own User-Agent nor a
+        # session id; the SDK's "OpenAI/Python" agent is not this client's.
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+
+        run_eval.make_client(GO_URL)
+
+        assert captured["default_headers"] == {
+            "User-Agent": "altered-states-eval/1.0 (+https://github.com/behole/altered-states)",
+            "x-opencode-session": "eval/untraced",
+        }
+        assert captured["timeout"] == 180.0
+
+    def test_the_session_is_the_runs_trace_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from altered_states.log_utils import trace_context
+
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+
+        with trace_context("eval") as trace_id:
+            run_eval.make_client(GO_URL)
+
+        assert captured["default_headers"]["x-opencode-session"] == f"eval/{trace_id}"
+
+    def test_no_other_provider_is_sent_opencodes_headers_or_left_unbounded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured = spy_client(monkeypatch)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+
+        run_eval.make_client(DEEPSEEK_URL)
+
+        assert captured["default_headers"] == {}
+        assert captured["timeout"] == 180.0
+
+    def test_the_real_sdk_puts_this_clients_user_agent_on_the_wire(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("openai")
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+
+        client = run_eval.make_client(GO_URL)
+
+        assert (
+            client.default_headers["User-Agent"]
+            == "altered-states-eval/1.0 (+https://github.com/behole/altered-states)"
+        )
+        assert client.default_headers["x-opencode-session"] == "eval/untraced"
+        assert client.timeout == 180.0
+
+
+class TestEndpointAndDefaultModel:
+    """OpenCode Go when its key is set, DeepSeek otherwise; the model follows
+    the endpoint, so a default is always one that endpoint serves."""
+
+    def test_without_any_key_deepseek_is_the_endpoint_as_before(self) -> None:
+        args = run_eval.parse_args([])
+        assert args.base_url == DEEPSEEK_URL
+        assert args.model == "deepseek-chat"
+
+    def test_an_opencode_key_makes_go_the_endpoint_and_its_model_the_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+
+        args = run_eval.parse_args([])
+
+        assert args.base_url == GO_URL
+        assert args.model == "deepseek-v4.1-flash"
+
+    def test_the_go_key_outranks_a_deepseek_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+
+        assert run_eval.parse_args([]).base_url == GO_URL
+
+    def test_an_ambient_openrouter_key_never_reroutes_the_runner(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OPENROUTER_API_KEY", OPENROUTER_KEY)
+
+        args = run_eval.parse_args([])
+
+        assert args.base_url == DEEPSEEK_URL
+
+    def test_an_explicit_endpoint_is_called_even_without_its_key_and_takes_its_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Naming OpenRouter is deliberate configuration; its key is asked for
+        # at the gate, never substituted.
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+
+        args = run_eval.parse_args(["--base-url", OPENROUTER_URL])
+
+        assert args.base_url == OPENROUTER_URL
+        assert args.model == "deepseek-chat"
+        with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
+            run_eval.make_client(args.base_url)
+
+    def test_a_named_go_endpoint_takes_the_go_model(self) -> None:
+        args = run_eval.parse_args(["--base-url", GO_URL])
+        assert args.model == "deepseek-v4.1-flash"
+
+    def test_a_named_model_is_left_alone(self) -> None:
+        args = run_eval.parse_args(["--model", "beam-contributor", "--base-url", GO_URL])
+        assert args.model == "beam-contributor"
 
 
 class TestAttempt:
@@ -338,7 +489,7 @@ class TestExecuteRuns:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         stub_response = FakeResponse([FakeChoice(FakeMessage("a complete, substantive in-character response. " * 10))])
         completions = FakeCompletions(responses=[stub_response] * 2)
-        monkeypatch.setattr(run_eval, "make_client", lambda: FakeClient(completions))
+        monkeypatch.setattr(run_eval, "make_client", lambda _base_url=None: FakeClient(completions))
         out_path = tmp_path / "responses.jsonl"
         manifest = eval_budget.build_manifest(
             run_kind="real",
@@ -375,7 +526,7 @@ class TestExecuteRuns:
         completions = FakeCompletions(
             errors=[RuntimeError("boom")] * 10,
         )
-        monkeypatch.setattr(run_eval, "make_client", lambda: FakeClient(completions))
+        monkeypatch.setattr(run_eval, "make_client", lambda _base_url=None: FakeClient(completions))
         out_path = tmp_path / "responses.jsonl"
         manifest = eval_budget.build_manifest(
             run_kind="real",
@@ -400,7 +551,7 @@ class TestManifestHonestyAndSpecKey:
     the argv-stripping fix has a regression test."""
 
     def _args(self) -> argparse.Namespace:
-        return run_eval._build_parser().parse_args(["--model", "deepseek-v4-pro"])
+        return run_eval.parse_args(["--model", "deepseek-v4-pro"])
 
     def test_manifest_max_tokens_records_the_worst_case_retry_ceiling(self) -> None:
         manifest = run_eval._manifest_for_args(self._args(), 3, "real")
@@ -413,7 +564,7 @@ class TestManifestHonestyAndSpecKey:
         assert manifest["max_tokens"] <= run_eval.MODEL_OUTPUT_TOKEN_CAP["deepseek-v4-pro"]
 
     def test_chat_manifest_ceiling_is_clamped_to_the_documented_cap(self) -> None:
-        args = run_eval._build_parser().parse_args(["--model", "deepseek-chat"])
+        args = run_eval.parse_args(["--model", "deepseek-chat"])
         manifest = run_eval._manifest_for_args(args, 2, "real")
         assert manifest["max_tokens"] == run_eval.MODEL_OUTPUT_TOKEN_CAP["deepseek-chat"]
         assert manifest["max_tokens"] <= run_eval.MODEL_OUTPUT_TOKEN_CAP["deepseek-chat"]
@@ -439,6 +590,33 @@ class TestManifestHonestyAndSpecKey:
         with pytest.raises(eval_budget.ManifestError, match="output cap"):
             run_eval.retry_max_tokens("gpt-5")
 
+    def test_a_go_model_is_capped_by_the_go_catalog(self) -> None:
+        # hy4-flash answers with at most 65,536 output tokens on Go: that is
+        # its ceiling, and four times the pinned budget sits under it.
+        assert run_eval.model_output_cap("hy4-flash") == 65_536
+        assert run_eval.retry_max_tokens("hy4-flash") == run_eval.DEFAULT_MAX_TOKENS * 4
+        # A model the catalog has but this table does not is refused, not guessed.
+        assert run_eval.model_output_cap("some-model-go-added-later") is None
+        with pytest.raises(eval_budget.ManifestError, match="output cap"):
+            run_eval.retry_max_tokens("some-model-go-added-later")
+
+    def test_a_manifest_records_and_prices_its_endpoint(self) -> None:
+        args = run_eval.parse_args(["--model", "deepseek-v4.1-flash", "--base-url", GO_URL])
+
+        manifest = run_eval._manifest_for_args(args, 3, "real")
+
+        assert (manifest["base_url"], manifest["provider"]) == (GO_URL, "opencode-go")
+        assert manifest["estimated_cost_per_call_usd"] == round(manifest["max_tokens"] * 1.20e-6, 6)
+
+    def test_the_same_model_is_priced_by_the_endpoint_it_is_asked_of(self) -> None:
+        on_go = run_eval._manifest_for_args(
+            run_eval.parse_args(["--model", "deepseek-v4-pro", "--base-url", GO_URL]), 1, "real"
+        )
+        on_deepseek = run_eval._manifest_for_args(run_eval.parse_args(["--model", "deepseek-v4-pro"]), 1, "real")
+
+        assert on_go["estimated_cost_per_call_usd"] == round(32_768 * 3.96e-6, 6)
+        assert on_deepseek["estimated_cost_per_call_usd"] == round(32_768 * 3.00e-6, 6)
+
 
 class TestCrashLedgerPersistence:
     def test_crash_mid_run_appends_an_annotated_partial_ledger_entry(
@@ -450,7 +628,7 @@ class TestCrashLedgerPersistence:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         stub = FakeResponse([FakeChoice(FakeMessage("a complete, substantive in-character response. " * 10))])
         completions = FakeCompletions(responses=[stub, stub])
-        monkeypatch.setattr(run_eval, "make_client", lambda: FakeClient(completions))
+        monkeypatch.setattr(run_eval, "make_client", lambda _base_url=None: FakeClient(completions))
         out_path = tmp_path / "crash.jsonl"
         manifest = eval_budget.build_manifest(
             run_kind="real",
@@ -504,7 +682,7 @@ class TestCrashLedgerPersistence:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         stub = FakeResponse([FakeChoice(FakeMessage("a complete, substantive in-character response. " * 10))])
         completions = FakeCompletions(responses=[stub, stub])
-        monkeypatch.setattr(run_eval, "make_client", lambda: FakeClient(completions))
+        monkeypatch.setattr(run_eval, "make_client", lambda _base_url=None: FakeClient(completions))
         out_path = tmp_path / "ok.jsonl"
         manifest = eval_budget.build_manifest(
             run_kind="real",
@@ -530,7 +708,7 @@ class TestCrashLedgerPersistence:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         stub = FakeResponse([FakeChoice(FakeMessage("a complete, substantive in-character response. " * 10))])
         completions = FakeCompletions(responses=[stub])
-        monkeypatch.setattr(run_eval, "make_client", lambda: FakeClient(completions))
+        monkeypatch.setattr(run_eval, "make_client", lambda _base_url=None: FakeClient(completions))
         out_path = Path("/tmp/val-eval-abs-007.jsonl")
         manifest = eval_budget.build_manifest(
             run_kind="real",
@@ -634,7 +812,7 @@ class TestDryRunRows:
 
 class TestCli:
     def _parse(self, *argv: str) -> argparse.Namespace:
-        return run_eval._build_parser().parse_args(list(argv))
+        return run_eval.parse_args(list(argv))
 
     def test_defaults_match_the_documented_values(self) -> None:
         args = self._parse()
@@ -668,7 +846,7 @@ class TestCli:
         assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
 
     @staticmethod
-    def _boom_client() -> None:
+    def _boom_client(_base_url: str | None = None) -> None:
         raise AssertionError("no client must be constructed on a gated real-run path")
 
     def test_real_run_without_manifest_is_refused_with_code_two(
@@ -697,6 +875,125 @@ class TestCli:
         assert manifest["total_cap_usd"] == eval_budget.TOTAL_CAP_USD
         assert manifest["estimated_cost_usd"] <= manifest["total_cap_usd"]
         assert "REVIEW" in capsys.readouterr().out
+
+    def test_a_run_is_refused_when_the_environment_moved_the_endpoint(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+    ) -> None:
+        # Reviewed while DeepSeek was the endpoint; then an OpenCode Go key
+        # appeared in the shell. The same command would now call someone else.
+        monkeypatch.setattr(eval_budget, "REPO_LEDGER_PATH", tmp_path / "spend-ledger.jsonl")
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+        out = str(tmp_path / "moved.jsonl")
+        common = ("--model", "deepseek-v4-pro", "--substances", "lsd", "--out", out)
+        assert run_async(run_eval.main_async(self._parse("--write-manifest", *common))) == 0
+
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+        monkeypatch.setattr(run_eval, "make_client", TestCli._boom_client)
+        rc = run_async(run_eval.main_async(self._parse(*common)))
+
+        assert rc == 3
+        assert "reviewed for https://api.deepseek.com/v1" in capsys.readouterr().err
+        assert not Path(out).exists()
+        assert not (tmp_path / "spend-ledger.jsonl").exists()
+
+    def test_a_manifest_from_before_endpoints_were_recorded_counts_as_deepseek(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # There was one provider then; its manifests are honoured for it, and
+        # refused once the run would go anywhere else.
+        monkeypatch.setattr(eval_budget, "REPO_LEDGER_PATH", tmp_path / "spend-ledger.jsonl")
+        monkeypatch.setenv("DEEPSEEK_API_KEY", DEEPSEEK_KEY)
+        args = self._parse("--model", "deepseek-v4-pro", "--substances", "lsd", "--out", str(tmp_path / "old.jsonl"))
+        out_path = self._seed_manifest(args, tmp_path, monkeypatch)
+        sidecar = out_path.with_name(out_path.stem + ".manifest.json")
+        manifest = json.loads(sidecar.read_text())
+        for field in ("base_url", "provider"):
+            manifest.pop(field)
+        sidecar.write_text(json.dumps(manifest))
+        # One whole answer per run: lsd against the repository's five prompts.
+        answer = FakeResponse([FakeChoice(FakeMessage("a complete, substantive in-character response. " * 10))])
+        runs = len(run_eval.load_prompts(run_eval.REPO_ROOT / args.prompts))
+        monkeypatch.setattr(
+            run_eval, "make_client", lambda _base_url=None: FakeClient(FakeCompletions([answer] * runs))
+        )
+
+        assert run_async(run_eval.main_async(args)) == 0
+
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+        monkeypatch.setattr(run_eval, "make_client", TestCli._boom_client)
+        moved = self._parse("--model", "deepseek-v4-pro", "--substances", "lsd", "--out", str(tmp_path / "old.jsonl"))
+        assert run_async(run_eval.main_async(moved)) == 3
+
+    def test_an_oversized_run_on_a_zero_priced_model_is_refused_at_the_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+    ) -> None:
+        # 46 prompts x 11 substances: six more runs than one manifest may hold.
+        prompts = tmp_path / "many.json"
+        prompts.write_text(json.dumps({"prompts": [{"id": f"p{i}", "text": f"prompt {i}"} for i in range(46)]}))
+        out = str(tmp_path / "many.jsonl")
+
+        rc = run_async(
+            run_eval.main_async(
+                self._parse(
+                    "--write-manifest",
+                    "--prompts",
+                    str(prompts),
+                    "--out",
+                    out,
+                    "--model",
+                    "beam-contributor",
+                    "--base-url",
+                    GO_URL,
+                )
+            )
+        )
+
+        assert rc == 3
+        assert "per-run ceiling" in capsys.readouterr().err
+        assert not (tmp_path / "many.manifest.json").exists()
+
+    def test_a_full_size_run_under_the_ceiling_is_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 45 prompts x 11 substances: 495 runs, $0 on a zero-priced model.
+        prompts = tmp_path / "few.json"
+        prompts.write_text(json.dumps({"prompts": [{"id": f"p{i}", "text": f"prompt {i}"} for i in range(45)]}))
+
+        rc = run_async(
+            run_eval.main_async(
+                self._parse(
+                    "--write-manifest",
+                    "--prompts",
+                    str(prompts),
+                    "--out",
+                    str(tmp_path / "few.jsonl"),
+                    "--model",
+                    "beam-contributor",
+                    "--base-url",
+                    GO_URL,
+                )
+            )
+        )
+
+        assert rc == 0
+        manifest = eval_budget.load_manifest(tmp_path / "few.manifest.json")
+        assert (manifest["num_runs"], manifest["estimated_cost_usd"]) == (495, 0.0)
+
+    def test_the_review_line_shows_who_would_be_called(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+    ) -> None:
+        monkeypatch.setenv("OPENCODE_API_KEY", GO_KEY)
+
+        rc = run_async(
+            run_eval.main_async(
+                self._parse("--write-manifest", "--substances", "lsd", "--out", str(tmp_path / "who.jsonl"))
+            )
+        )
+
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert f"endpoint={GO_URL} (opencode-go)  model=deepseek-v4.1-flash  runs=5" in out
+        assert "list-price value" in out
 
     def test_real_run_refused_when_ledger_would_breach_the_cap(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
