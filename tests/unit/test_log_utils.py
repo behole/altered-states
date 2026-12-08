@@ -40,6 +40,38 @@ class TestRedaction:
     def test_ordinary_key_names_are_not_sensitive(self, key: str) -> None:
         assert not is_sensitive_key(key)
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "OPENCODE_API_KEY",
+            "opencode_api_key",
+            "LLM_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "OPENROUTER_API_KEY",
+            "x-opencode-api-key",
+        ],
+    )
+    def test_every_provider_key_variable_is_a_sensitive_name(self, key: str) -> None:
+        # OpenCode documents no shape for its keys, so a variable's name is
+        # the one thing that always recognises one.
+        assert is_sensitive_key(key)
+
+    def test_an_opencode_key_is_scrubbed_wherever_its_name_carries_it(self) -> None:
+        # FAKE value: no prefix to recognise and no shape to match.
+        key = "Qm9ndXNLZXl3aXRoTm9QcmVmaXgyMjAxMg"
+        record = {
+            "event": "lab.client",
+            "OPENCODE_API_KEY": key,
+            "nested": {"opencode_api_key": key},
+            "headers": {"Authorization": f"Bearer {key}"},
+            "model": "beam-contributor",
+        }
+
+        result = redact(record)
+
+        assert result["model"] == "beam-contributor"
+        assert key not in json.dumps(result)
+
     def test_string_values_are_replaced_for_sensitive_keys(self) -> None:
         assert redact_value("api_key", "anything at all") == REDACTED
 
@@ -96,6 +128,18 @@ class TestRedaction:
         scrubbed = redact_text(value)
         assert REDACTED in scrubbed
         assert "sk-abcdefghijklmnop" not in scrubbed
+
+    @pytest.mark.parametrize("token", ["abc+def/ghij==", "Zm9vYmFy", "sk-abcdefghijklmnop", "a.b_c~d-e"])
+    def test_a_bearer_token_is_scrubbed_whole_whatever_it_is_made_of(self, token: str) -> None:
+        # RFC 6750 lets a bearer token carry "+", "/" and "="; a pattern that
+        # stopped at the first of them left the rest of the key in the log.
+        scrubbed = redact_text(f"Authorization: Bearer {token} was rejected")
+
+        # Not one character of the token survives: what is left between the
+        # header name and the rest of the line is only the marker (a token with
+        # a prefix of its own is taken by that pattern, and leaves the word).
+        middle = scrubbed.removeprefix("Authorization: ").removesuffix(" was rejected")
+        assert middle in (REDACTED, f"Bearer {REDACTED}")
 
     def test_innocent_text_is_untouched(self) -> None:
         text = "cycle 42 completed in 11.3ms"

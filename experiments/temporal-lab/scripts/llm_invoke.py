@@ -9,31 +9,37 @@ useful for offline wiring verification.
 Provider is configured via env vars (see .env.example):
 
   LLM_BASE_URL  — OpenAI-compatible endpoint
-  LLM_API_KEY   — API key
   LLM_MODEL     — model ID
   LLM_JSON_MODE — "native" (response_format json_object) or "prompt"
                   (rely on the "Return ONLY JSON" instruction)
 
-Legacy vars still work: DEEPSEEK_API_KEY, OPENROUTER_API_KEY,
-TEMPORAL_LAB_MODEL. Key resolution is DeepSeek-first on every surface:
+Which provider — and which key — is settled by altered_states.llm_provider,
+shared with the eval runner and the same-prompt experiment. In order:
 
-  1. Explicit LLM_BASE_URL / LLM_API_KEY — deliberate overrides, always win.
-  2. DEEPSEEK_API_KEY — the project default. When it is set, an ambient
-     OPENROUTER_API_KEY never silently reroutes this module to OpenRouter.
-  3. OPENROUTER_API_KEY alone (no DeepSeek key) — resolves to OpenRouter so
-     the documented free endpoints keep working.
-  4. A model slug that looks OpenRouter-shaped ("provider/model" or ":free")
-     also resolves to OpenRouter — that is explicit configuration, not
-     ambient-key guessing. Note the ranking: with DEEPSEEK_API_KEY set, an
-     OpenRouter-shaped slug still resolves to api.deepseek.com (the slug
-     shape alone does not reroute); set LLM_BASE_URL explicitly for a
-     deliberate OpenRouter run.
+  1. Explicit LLM_BASE_URL — a deliberate override, always wins.
+  2. OPENCODE_API_KEY — the project default. OpenCode Go serves the models
+     the plan includes at no per-call cost, and serves a client that is not
+     OpenCode itself only when it identifies itself: its own User-Agent, and
+     a session id per conversation in x-opencode-session. Both go on every
+     call here, one session per character.
+  3. DEEPSEEK_API_KEY — the previous default. While it is the only key set,
+     nothing changes.
+  4. OPENROUTER_API_KEY alone, or a model slug that looks OpenRouter-shaped
+     ("provider/model" or ":free") — resolves to OpenRouter, so the
+     documented free endpoints keep working. The ranking still holds: a
+     slug's shape alone never reroutes a configured key.
+  5. Nothing configured — OpenCode Go, so the error that follows names
+     OPENCODE_API_KEY.
 
-A key only ever goes to the provider that issued it (_provider_key): the
-endpoint decides which of DEEPSEEK_API_KEY / OPENROUTER_API_KEY is read, and
-any other endpoint (Groq, a local server) takes LLM_API_KEY alone. A
-deliberate OpenRouter run therefore needs an OpenRouter key too — the
-DeepSeek key is never sent there.
+A key only ever goes to the provider that issued it: the endpoint decides
+which of OPENCODE_API_KEY / DEEPSEEK_API_KEY / OPENROUTER_API_KEY is read,
+and any other endpoint (Groq, a local server) takes LLM_API_KEY alone.
+LLM_API_KEY is for those endpoints only. It is never sent to a known
+provider, whichever variable it was meant to be.
+
+The lab ran DeepSeek's flash model under the id ``deepseek-flash``; OpenCode
+Go serves the same model as ``deepseek-v4.1-flash``, so a configured lab
+moves to Go without its model line changing.
 
 Keys load from the repo-root `.env` first (the project convention), falling
 back to `experiments/temporal-lab/.env`; both use override=True, so the
@@ -44,22 +50,38 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, TypedDict, cast
 from urllib.parse import urlparse
 
-from characters import CharacterProfile
-from logger import CallRecord, log_call
+# These scripts are run directly (`python temporal_init.py`), which puts only
+# this directory on sys.path. Add the repository root, as logger does, so the
+# shared `altered_states` package resolves.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from characters import CharacterProfile  # noqa: E402
+from logger import CallRecord, log_call  # noqa: E402
+
+from altered_states import llm_provider  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
+# The model asked for when nothing names one, everywhere but OpenCode Go,
+# which defaults to the model the lab has always run (llm_provider.GO_DEFAULT_MODEL).
 DEFAULT_MODEL = "deepseek-v4-pro"
-DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+# How this client names itself to a provider that asks (OpenCode Go).
+APP_ID = "altered-states-lab/1.0"
 RETRIES = 3
 BACKOFFS_SEC = [2, 8, 32]
+# A request refused for who we are — a wrong key, or a plan the model is not
+# on — gets the same answer every time. It is logged once and raised, not retried.
+NON_RETRYABLE_STATUSES = frozenset({401, 403})
 SKILL_ROOT = Path(__file__).resolve().parents[3] / "skills"
 
 # Generation parameters for one cycle.
@@ -266,10 +288,23 @@ def _parse_and_validate(text: str) -> tuple[Cycle | None, str]:
 # ---------------------------------------------------------------------------
 
 
-def _estimate_cost(model: str, tokens_in: int, tokens_out: int) -> float:
-    if model.endswith(":free"):
+def _estimate_cost(model: str, tokens_in: int, tokens_out: int, base_url: str = "") -> float:
+    """List-price dollars a call used, an upper bound where the rates vary.
+
+    On OpenCode Go the figure is not a bill: it is the unit the plan's monthly
+    allowance is counted in, and a zero-priced model costs nothing. Elsewhere
+    a ":free" model is $0 and a model with no row is priced at the generic rate.
+    """
+    if llm_provider.provider_for(base_url).name == llm_provider.OPENCODE_GO.name:
+        go_model = llm_provider.GO_MODELS.get(model)
+        if go_model is None:
+            in_rate, out_rate = PRICING_FALLBACK
+        else:
+            in_rate, out_rate = go_model.input_price * 1_000_000, go_model.output_price * 1_000_000
+    elif model.endswith(":free"):
         return 0.0
-    in_rate, out_rate = PRICING_PER_M_TOKENS.get(model, PRICING_FALLBACK)
+    else:
+        in_rate, out_rate = PRICING_PER_M_TOKENS.get(model, PRICING_FALLBACK)
     return (tokens_in * in_rate + tokens_out * out_rate) / 1_000_000
 
 
@@ -301,33 +336,45 @@ def _stub_response(substance: str, char_info: CharacterProfile) -> Cycle:
 
 
 def _default_base_url(model: str) -> str:
-    """Pick a sensible default endpoint when LLM_BASE_URL is unset.
+    """Pick the endpoint when LLM_BASE_URL is unset.
 
-    DeepSeek-first: DEEPSEEK_API_KEY always beats an ambient
-    OPENROUTER_API_KEY, so a stray OpenRouter key in the environment can
-    never silently reroute the lab away from the sanctioned provider. The
-    OpenRouter default is reserved for deliberate setups (only an OpenRouter
-    key present, or an OpenRouter-shaped model slug).
+    The order is llm_provider's, and it keeps the lab's standing rule: a stray
+    key in the environment never reroutes the lab on its own. DEEPSEEK_API_KEY
+    beats an ambient OPENROUTER_API_KEY; OpenRouter is reserved for setups that
+    asked for it (its key alone, or an OpenRouter-shaped model slug).
     """
-    if os.environ.get("DEEPSEEK_API_KEY"):
-        return DEFAULT_BASE_URL
-    if os.environ.get("OPENROUTER_API_KEY"):
-        return "https://openrouter.ai/api/v1"
-    if "/" in model or model.endswith(":free"):
-        return "https://openrouter.ai/api/v1"
-    return DEFAULT_BASE_URL
+    return llm_provider.default_provider(os.environ, model).base_url
 
 
-def _resolve_config(model: str | None) -> tuple[str, str, str]:
-    """Resolve (model, base_url, json_mode) from arguments and environment."""
-    resolved_model = model or os.environ.get("LLM_MODEL") or os.environ.get("TEMPORAL_LAB_MODEL") or DEFAULT_MODEL
-    base_url = os.environ.get("LLM_BASE_URL") or _default_base_url(resolved_model)
+def describe_endpoint(base_url: str) -> str:
+    """Who a call goes to, for a usage line: the provider and its host.
+
+    The host alone — an endpoint can carry credentials in its URL.
+    """
+    return f"{llm_provider.provider_for(base_url).name} ({urlparse(base_url).hostname})"
+
+
+def resolve_config(model: str | None) -> tuple[str, str, str]:
+    """Resolve (model, base_url, json_mode) from arguments and environment.
+
+    The model comes back as the id the resolved endpoint will be asked for,
+    so the ledger records what was actually requested.
+    """
+    configured_model = model or os.environ.get("LLM_MODEL") or os.environ.get("TEMPORAL_LAB_MODEL")
+    base_url = os.environ.get("LLM_BASE_URL") or _default_base_url(configured_model or "")
+    if not configured_model:
+        on_go = llm_provider.provider_for(base_url).name == llm_provider.OPENCODE_GO.name
+        configured_model = llm_provider.GO_DEFAULT_MODEL if on_go else DEFAULT_MODEL
     json_mode = os.environ.get("LLM_JSON_MODE", NATIVE_JSON_MODE)
-    return resolved_model, base_url, json_mode
+    return llm_provider.model_for(base_url, configured_model), base_url, json_mode
 
 
-def _make_client(base_url: str) -> Any:
-    """Build an OpenAI-compatible client, or raise with an actionable message."""
+def _make_client(base_url: str, substance: str | None = None) -> Any:
+    """Build an OpenAI-compatible client, or raise with an actionable message.
+
+    One conversation per character: OpenCode Go requires a stable session id
+    for each, so ``substance`` names the session this client speaks for.
+    """
     # Lazy import so the module is importable without openai installed
     # (e.g., for dry-run only).
     try:
@@ -335,40 +382,19 @@ def _make_client(base_url: str) -> Any:
     except ImportError as e:
         raise RuntimeError("openai SDK not installed. Run: pip install -r requirements.txt") from e
 
-    # An explicit key always wins. Otherwise the endpoint decides which key is
-    # read, so one is never sent to a provider it was not issued by.
-    api_key = os.environ.get("LLM_API_KEY") or _provider_key(base_url)
+    # The endpoint decides which key is read, so one is never sent to a
+    # provider it was not issued by.
+    api_key = llm_provider.api_key(base_url)
     if not api_key:
-        wanted = _PROVIDER_KEY_VARS.get(_endpoint_provider(base_url) or "", "LLM_API_KEY")
+        wanted = llm_provider.provider_for(base_url).key_var
         raise RuntimeError(f"No API key for {base_url}. Set {wanted} — see .env.example.")
 
-    return OpenAI(base_url=base_url, api_key=api_key)
-
-
-# The two providers that have a key variable of their own.
-_PROVIDER_KEY_VARS = {"openrouter.ai": "OPENROUTER_API_KEY", "deepseek.com": "DEEPSEEK_API_KEY"}
-
-
-def _endpoint_provider(base_url: str) -> str | None:
-    """Which of the providers in ``_PROVIDER_KEY_VARS`` an endpoint is, if any."""
-    host = (urlparse(base_url).hostname or "").lower()
-    for provider in _PROVIDER_KEY_VARS:
-        if host == provider or host.endswith("." + provider):
-            return provider
-    return None
-
-
-def _provider_key(base_url: str) -> str | None:
-    """The key issued by the provider an endpoint belongs to — never another
-    provider's.
-
-    Ranking the variables by name instead handed the DeepSeek key to
-    OpenRouter whenever both keys were set and LLM_BASE_URL named OpenRouter:
-    a credential given away. An endpoint that is neither provider takes only
-    the explicit LLM_API_KEY.
-    """
-    provider = _endpoint_provider(base_url)
-    return os.environ.get(_PROVIDER_KEY_VARS[provider]) if provider else None
+    return OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=llm_provider.REQUEST_TIMEOUT_SECONDS,
+        default_headers=llm_provider.headers(base_url, APP_ID, f"temporal-lab/{substance or 'unassigned'}"),
+    )
 
 
 def _completion_kwargs(model: str, messages: list[dict[str, str]], json_mode: str) -> dict[str, Any]:
@@ -396,14 +422,14 @@ def generate_cycle(
     model: str | None = None,
 ) -> Cycle:
     """Generate one cycle. Returns the parsed JSON dict, or raises after retries."""
-    resolved_model, base_url, json_mode = _resolve_config(model)
+    resolved_model, base_url, json_mode = resolve_config(model)
 
     if os.environ.get("TEMPORAL_LAB_DRY_RUN"):
         result = _stub_response(substance, char_info)
         log_call(CallRecord(substance, resolved_model, 0, 0, 0.0, "dry-run", "stub returned"))
         return result
 
-    client = _make_client(base_url)
+    client = _make_client(base_url, substance)
     messages = _build_messages(substance, char_info, character_state, journal_history)
 
     last_error: str | None = None
@@ -416,6 +442,8 @@ def generate_cycle(
             duration_ms = int((time.time() - start) * 1000)
             last_error = f"{type(e).__name__}: {e}"
             log_call(CallRecord(substance, resolved_model, 0, 0, 0.0, "api-error", last_error, duration_ms))
+            if getattr(e, "status_code", None) in NON_RETRYABLE_STATUSES:
+                raise
             # Some free endpoints 400 on response_format — drop it and retry
             # the remaining attempts in instruction-only JSON mode.
             if json_mode == NATIVE_JSON_MODE:
@@ -428,7 +456,7 @@ def generate_cycle(
         duration_ms = int((time.time() - start) * 1000)
         tokens_in = resp.usage.prompt_tokens if resp.usage else 0
         tokens_out = resp.usage.completion_tokens if resp.usage else 0
-        cost = _estimate_cost(resolved_model, tokens_in, tokens_out)
+        cost = _estimate_cost(resolved_model, tokens_in, tokens_out, base_url)
         cycle, problem = _parse_and_validate(resp.choices[0].message.content or "")
 
         if cycle is not None:

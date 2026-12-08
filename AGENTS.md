@@ -50,7 +50,7 @@ because the committed PNG bytes come from that exact Pillow version.
 |---|---|
 | `build.py` | Reads journals + experiments + music, fills `site/index.template.html`, writes `site/index.html` |
 | `watch.py` | Watches data directories, rebuilds, optionally deploys, serves on :8765 |
-| `altered_states/` | Shared library: structured logging, metrics, error tracking, feature flags |
+| `altered_states/` | Shared library: structured logging, metrics, error tracking, feature flags, model-provider rules |
 | `bin/` | Eval runner (`run_eval.py`), JSONL→markdown (`responses_to_grid.py`), notebooklm helper, release and label tooling |
 | `experiments/temporal-lab/` | Long-running character simulation; scripts run directly with `python3` |
 | `experiments/same-prompt/` | One prompt asked of every substance, with the same model settings |
@@ -87,7 +87,11 @@ Every path that spends money has an offline mode:
 python3 bin/run_eval.py --dry-run --substances lsd
 python3 experiments/same-prompt/run-ten-ways.py --dry-run
 TEMPORAL_LAB_DRY_RUN=1 python3 experiments/temporal-lab/scripts/temporal_init.py run
+python3 experiments/temporal-lab/scripts/probe-models.py --call beam-contributor --substance lsd --dry-run
 ```
+
+None of them needs a key: with no provider key set, each settles on its
+default endpoint and returns before any request is made.
 
 Tests never hit the network. If you add a code path that does, put a dry-run
 switch in front of it. `python3 watch.py --build` builds once, does not
@@ -100,7 +104,9 @@ publishes from the watcher.
 `authorization`, …) and by value shape (`sk-…`, `ghp_…`, `Bearer …`, `AKIA…`).
 Route new output through `log_event()` rather than `print()` so it gets the
 same treatment. Tests in `tests/unit/test_log_utils.py` assert the redaction
-rules — add a case when you add a provider.
+rules — add a case when you add a provider. OpenCode documents no shape for
+its keys, so there a key is recognised by its variable's name alone: a new key
+variable gets its case in the same change as the first line that reads it.
 
 ### 4. New user-visible behaviour goes behind a flag
 
@@ -172,6 +178,28 @@ exempt from scanning.
 and some have hyphens in their names. They bootstrap `sys.path` to import
 `altered_states`. Do not convert them into an installable package without
 updating `experiments/temporal-lab/README.md` and the cron entries that call them.
+
+### 10. One module decides which provider is called
+
+`altered_states/llm_provider.py` settles the endpoint, the key, and the
+headers for every surface that calls a model: the temporal lab,
+`bin/run_eval.py`, and `experiments/same-prompt/run-ten-ways.py`. Read it
+rather than re-deriving the rules. The endpoint decides which key variable is
+read, so one provider's key is never sent to another. OpenCode Go is the
+default while `OPENCODE_API_KEY` is set, and it serves a client that is not
+OpenCode itself only when the client names itself: with its own `User-Agent`
+and a session id per conversation in `x-opencode-session` — `headers()` adds
+both. A model the Go catalog lists but `GO_MODELS` does not is refused by the
+eval runner and priced at a generic rate by the lab: add its row first.
+
+The lab's cron line calls nothing but `run-all-cycles.py`, and the dispatcher
+guards itself (`dispatch.py`): one dispatcher at a time, no more calls in a
+day than `TEMPORAL_LAB_MAX_CALLS_PER_DAY` allows, a run cut short once two
+cycles fail in a row.
+
+No key of this project's goes into `site/` or any template. The page's chat
+is bring-your-own-key and stays that way: a browser cannot call OpenCode Go,
+and a key published in a page would breach the provider's terms.
 
 ---
 

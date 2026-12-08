@@ -17,6 +17,7 @@ import llm_invoke
 import pytest
 import temporal_init
 
+from altered_states import llm_provider
 from tests.conftest import SCRIPTS_DIR, write_journal
 
 
@@ -425,7 +426,7 @@ class TestACycleIsAcceptedOnlyWhole:
             return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=usage)
 
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        monkeypatch.setattr(llm_invoke, "_make_client", lambda _base_url: client)
+        monkeypatch.setattr(llm_invoke, "_make_client", lambda _base_url, _substance=None: client)
         # The retry waits 2 s between attempts; not in a test.
         monkeypatch.setattr(llm_invoke, "time", SimpleNamespace(sleep=lambda _seconds: None, time=time.time))
         monkeypatch.delenv("TEMPORAL_LAB_DRY_RUN", raising=False)
@@ -663,3 +664,17 @@ class TestCostEstimate:
 
     def test_an_unlisted_model_uses_the_generic_rate(self) -> None:
         assert llm_invoke._estimate_cost("some-unlisted-model", 1_000_000, 0) == pytest.approx(3.0)
+
+    def test_moving_to_go_does_not_move_the_daily_figure(self) -> None:
+        """The same model under Go's id, at its peak rate: what the lab paid
+        DeepSeek for it, so the day's figure carries on across the switch."""
+        go_url = llm_provider.OPENCODE_GO_BASE_URL
+        assert llm_invoke._estimate_cost("deepseek-v4.1-flash", 1_000_000, 1_000_000, go_url) == pytest.approx(1.5)
+
+    def test_a_zero_priced_go_model_costs_nothing(self) -> None:
+        go_url = llm_provider.OPENCODE_GO_BASE_URL
+        assert llm_invoke._estimate_cost("beam-contributor", 10_000_000, 10_000_000, go_url) == 0.0
+
+    def test_a_go_model_the_table_does_not_know_is_priced_at_the_generic_rate(self) -> None:
+        go_url = llm_provider.OPENCODE_GO_BASE_URL
+        assert llm_invoke._estimate_cost("some-model-go-added-later", 1_000_000, 0, go_url) == pytest.approx(3.0)

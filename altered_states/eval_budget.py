@@ -12,9 +12,16 @@ Hard ceiling: the sum of ledger actuals plus a new manifest's estimated cost
 must stay <= ``TOTAL_CAP_USD`` ($5.00) — mission-orchestrator authorization
 2026-11-01.
 
-Cost estimates come from DeepSeek's published list pricing, rounded UP so an
-estimate never understates spend. Context caching is not credited (the
-cache-hit discount is ignored: estimations stay conservative).
+Cost estimates come from the provider's published list pricing, rounded UP so
+an estimate never understates spend. Context caching is not credited (the
+cache-hit discount is ignored: estimations stay conservative). An OpenCode Go
+endpoint is priced from its catalog at the weekday peak rate: on Go that figure
+is not a bill but the unit the plan's monthly allowance is counted in, and
+booking it keeps one ledger with one meaning for every provider.
+
+A manifest also carries a ceiling on its own size (``MAX_NUM_RUNS``). Dollars
+alone stop bounding a run once a zero-priced model is on it; the number of
+requests does not.
 """
 
 from __future__ import annotations
@@ -25,6 +32,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from altered_states import llm_provider
 
 MANIFEST_SUFFIX = ".manifest.json"
 
@@ -57,22 +66,39 @@ SCHEMA_FIELDS = (
 
 VALID_RUN_KINDS = ("real", "dry_run")
 
+# The most substance × prompt pairs one run may hold. A full sweep of the
+# repository's eleven substances against its five prompts is 55; this leaves
+# room for a far larger prompt set and still stops an accidental thousand-fold
+# one. A bigger evaluation is two runs.
+MAX_NUM_RUNS = 500
+
 
 class ManifestError(ValueError):
     """A spend manifest is malformed, over-cap, or mismatches its run."""
 
 
-def pricing_for(model: str) -> dict[str, float]:
-    """Conservative token prices for a DeepSeek model id."""
-    prices = DEEPSEEK_PRICING.get(model)
-    if prices is None:
-        raise ManifestError(
-            f"no pricing table entry for model {model!r} — refusing to estimate spend for an unknown model"
-        )
-    return prices
+def pricing_for(model: str, base_url: str = "") -> dict[str, float]:
+    """Conservative token prices for a model id, per token.
+
+    Which table answers depends on the endpoint: OpenCode Go from its catalog,
+    anything else from DeepSeek's. A model with no row on the endpoint's table
+    is refused — an estimate is never made up.
+    """
+    if llm_provider.provider_for(base_url).name == llm_provider.OPENCODE_GO.name:
+        go_model = llm_provider.GO_MODELS.get(model)
+        if go_model is not None:
+            return {"input": go_model.input_price, "output": go_model.output_price}
+    else:
+        prices = DEEPSEEK_PRICING.get(model)
+        if prices is not None:
+            return prices
+    raise ManifestError(
+        f"no pricing table entry for model {model!r} on {llm_provider.provider_for(base_url).name} "
+        "— refusing to estimate spend for an unknown model"
+    )
 
 
-def estimate_cost_per_call(model: str, max_tokens: int) -> float:
+def estimate_cost_per_call(model: str, max_tokens: int, base_url: str = "") -> float:
     """Output-side bound on the billed cost of one request capped at ``max_tokens``.
 
     Assumes every billed OUTPUT token is spent (the model never stops early)
@@ -80,12 +106,12 @@ def estimate_cost_per_call(model: str, max_tokens: int) -> float:
     ``max_tokens``, so this is not a true worst case; the pre-run gate still
     bounds real spend by actuals in the ledger.
     """
-    return max_tokens * pricing_for(model)["output"]
+    return max_tokens * pricing_for(model, base_url)["output"]
 
 
-def estimate_cost_from_tokens(model: str, prompt_tokens: int, output_tokens: int) -> float:
-    """Actual (post-run) billed cost from returned usage tokens."""
-    prices = pricing_for(model)
+def estimate_cost_from_tokens(model: str, prompt_tokens: int, output_tokens: int, base_url: str = "") -> float:
+    """Actual (post-run) cost from returned usage tokens, at the endpoint's list price."""
+    prices = pricing_for(model, base_url)
     return prompt_tokens * prices["input"] + output_tokens * prices["output"]
 
 
@@ -109,14 +135,23 @@ def build_manifest(  # noqa: PLR0913 (manifest assembly needs every spend knob)
     concurrency: int,
     command_line: str,
     num_runs: int,
+    base_url: str = "",
 ) -> dict[str, Any]:
-    """Assemble the spend manifest for one (real) run."""
-    per_call = estimate_cost_per_call(model, max_tokens)
+    """Assemble the spend manifest for one (real) run.
+
+    ``base_url`` names the endpoint the run will call, so the operator reviews
+    who is being asked, and so the run can be refused if the environment has
+    since moved it somewhere else. It defaults to DeepSeek's, the table every
+    manifest was written against before providers could differ.
+    """
+    per_call = estimate_cost_per_call(model, max_tokens, base_url)
     total = per_call * max_requests
     return {
         "manifest_id": uuid.uuid4().hex[:12],
         "run_kind": run_kind,
         "model": model,
+        "base_url": base_url or llm_provider.DEEPSEEK_BASE_URL,
+        "provider": llm_provider.provider_for(base_url).name if base_url else llm_provider.DEEPSEEK.name,
         "max_tokens": max_tokens,
         "max_concurrent_requests": concurrency,
         "max_requests": max_requests,
@@ -152,6 +187,10 @@ def validate_manifest(manifest: dict[str, Any]) -> None:  # noqa: C901 (field-by
             raise ManifestError(f"{field} must be a non-negative number, got {value!r}")
     if manifest["run_kind"] != "real":
         return  # dry_run manifests are informational; cap checks apply to spend
+    if manifest.get("num_runs", 0) > MAX_NUM_RUNS:
+        raise ManifestError(
+            f"num_runs ({manifest['num_runs']}) exceeds the per-run ceiling of {MAX_NUM_RUNS} — split the evaluation"
+        )
     if manifest["total_cap_usd"] > TOTAL_CAP_USD:
         raise ManifestError(f"total_cap_usd exceeds the {TOTAL_CAP_USD:.2f} mission cap")
     if manifest["estimated_cost_usd"] > manifest["total_cap_usd"]:
@@ -250,8 +289,12 @@ def build_ledger_entry(  # noqa: PLR0913 (entry assembly needs the path fallback
     output_relpath: str,
     output_abspath: str | None = None,
     partial: bool = False,
+    base_url: str = "",
 ) -> dict[str, Any]:
     """The post-run actuals record: where the spend figure comes from.
+
+    On OpenCode Go the figure is the list-price value of the tokens used — the
+    unit of the plan's allowance — not a bill; ``provider`` says which.
 
     ``output_relpath`` is repo-root-relative when the output lives inside the
     repo; when it would escape the root (an output written outside the repo,
@@ -271,7 +314,8 @@ def build_ledger_entry(  # noqa: PLR0913 (entry assembly needs the path fallback
         "manifest_id": manifest["manifest_id"],
         "run_kind": "real",
         "model": model,
-        "actual_cost_usd": round(estimate_cost_from_tokens(model, prompt_tokens, output_tokens), 6),
+        "provider": llm_provider.provider_for(base_url).name if base_url else llm_provider.DEEPSEEK.name,
+        "actual_cost_usd": round(estimate_cost_from_tokens(model, prompt_tokens, output_tokens, base_url), 6),
         "prompt_tokens": prompt_tokens,
         "output_tokens": output_tokens,
         "output": output,

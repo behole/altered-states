@@ -275,7 +275,8 @@ altered-states/
     afterglow/           Post-trip 24-72h residue overlay skill + consistency
                          matrix, v1.0 — descriptive only, not routed as an arc
   experiments/
-    temporal-lab/        Autonomous persistent character system (DeepSeek; provider-agnostic via LLM_BASE_URL)
+    temporal-lab/        Autonomous persistent character system (OpenCode Go by
+                         default; any OpenAI-compatible endpoint)
     suno-prompts/        10 Custom Mode music prompts
     visual-fingerprints/ 10 p5.js portraits + index
     dialogues/           Paired substance conversations
@@ -418,6 +419,28 @@ of each diff.
 - `docs/observability.md` — logs, metrics, error tracking, and what the signals mean.
 - `runbooks/` — what to do when the build, the deploy, the lab, or a credential breaks.
 - `AGENTS.md` — the short version, for a human or an agent picking this up cold.
+
+### Model providers and keys
+
+Three surfaces call a model — the temporal lab, `bin/run_eval.py`, and
+`experiments/same-prompt/run-ten-ways.py` — and all three settle where the call
+goes the same way (`altered_states/llm_provider.py`):
+
+- **OpenCode Go is the default.** While `OPENCODE_API_KEY` is set, every call
+  goes to the plan's OpenAI-compatible endpoint, where its models cost no
+  per-call dollars. The zero-priced models (`beam-contributor`,
+  `iceman-contributor-free`, `subq-savant-1.4-free`) cost nothing at all; the
+  lab's default, `deepseek-v4.1-flash`, is included in the plan.
+- **DeepSeek and OpenRouter keep working** for anyone still holding their
+  keys, in that order after OpenCode Go. An explicit endpoint always wins.
+- **A key only ever goes to the provider that issued it.** The endpoint
+  decides which variable is read, so a stray key in the shell reroutes nothing.
+
+A key belongs in `.env` (mode 600) or the environment — never in the page, the
+repository, a log, or a chat. The page's chat is bring-your-own-key: each
+visitor's key stays in their own browser.
+`experiments/temporal-lab/README.md` has the provider table, the dispatcher's
+runaway guards, and how to try a model before trusting a journal to it.
 
 ---
 
