@@ -67,7 +67,8 @@ HTTP_FORBIDDEN = 403
 class Fetch(Protocol):
     """(url, api key or None) -> the JSON the URL answers."""
 
-    def __call__(self, url: str, api_key: str | None = None) -> Any: ...
+    def __call__(self, url: str, api_key: str | None = None) -> Any:
+        """The JSON the URL answers; ``api_key`` rides as a bearer token when given."""
 
 
 class FetchError(RuntimeError):

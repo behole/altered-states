@@ -58,7 +58,8 @@ class DispatcherLock:
 
     def __enter__(self) -> DispatcherLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        # Owner-only: the lock is this user's dispatcher's and nobody else's.
+        self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -69,6 +70,12 @@ class TestDispatcherLock:
             assert lock.acquired is True
             assert lock.holder.split()[0] == str(os.getpid())
         assert path.exists()
+
+    def test_the_lock_file_is_readable_by_its_owner_alone(self, lab_root: Path) -> None:
+        # It names a process and nothing secret, but nobody else needs it.
+        with dispatch.DispatcherLock(dispatch.lock_path()):
+            pass
+        assert stat.S_IMODE(dispatch.lock_path().stat().st_mode) == 0o600
 
     def test_a_second_dispatcher_on_a_held_lock_stands_aside(self, lab_root: Path) -> None:
         path = dispatch.lock_path()
