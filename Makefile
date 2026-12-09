@@ -82,11 +82,12 @@ coverage:
 
 security: safety-lint
 	$(BANDIT) --quiet -c pyproject.toml -r $(BANDIT_TARGETS)
-	@rm -rf $(AUDIT_VENV)
-	@$(UVX) uv venv $(AUDIT_VENV) --python 3.11 -q
-	@$(UVX) uv pip install --python $(AUDIT_VENV)/bin/python -q \
-		$(foreach lock,$(AUDIT_LOCKFILES),-r $(lock))
-	@$(PIP_AUDIT) --path $(AUDIT_VENV)/lib/python3.11/site-packages
+	@set -e; for lock in $(AUDIT_LOCKFILES); do \
+		rm -rf $(AUDIT_VENV); \
+		$(UVX) uv venv $(AUDIT_VENV) --python 3.11 -q; \
+		$(UVX) uv pip install --python $(AUDIT_VENV)/bin/python -q -r "$$lock"; \
+		$(PIP_AUDIT) --path $(AUDIT_VENV)/lib/python3.11/site-packages; \
+	done
 	@rm -rf $(AUDIT_VENV)
 
 deps:
