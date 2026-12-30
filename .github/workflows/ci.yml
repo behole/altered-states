@@ -149,7 +149,14 @@ jobs:
             -r bin/requirements.lock \
             -r experiments/music/requirements.lock \
             -r experiments/temporal-lab/requirements.lock
-          pip-audit --path "$(.audit-venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) is an ImageMath divide/modulo
+          # trap. Pillow 13.0.0 is both the pinned release and the newest one
+          # (the advisory's last_affected; no fixed release exists yet), and
+          # the build only calls Image.new / ImageDraw / ImageFont — never
+          # ImageMath — so the path is unreachable here. Drop the ignore once
+          # a fixed Pillow ships.
+          pip-audit --path "$(.audit-venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: Upload bandit findings
         if: always()

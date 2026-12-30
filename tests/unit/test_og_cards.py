@@ -312,3 +312,49 @@ def test_build_generates_a_card_for_every_real_substance(og_dir: Path) -> None:
     assert len(paths) == len(substances)
     for path in paths:
         assert Path(path).stat().st_size > 0
+
+
+class TestHomeCard:
+    """The home page's share card: its own file, same renderer, same rules."""
+
+    def test_home_card_is_written_under_its_own_name(self, og_dir: Path) -> None:
+        path = og.write_home_card(11, og_dir)
+        assert Path(path).name == og.home_card_filename()
+        assert og.home_card_filename() == f"home.{og.card_extension()}"
+        assert Path(path).stat().st_size > 0
+        assert og.render_home_card(11) == og.render_home_card(11)  # deterministic
+
+    def test_home_card_is_1200_by_630_when_png_is_active(self, og_dir: Path) -> None:
+        if og.card_extension() != "png":
+            pytest.skip("Pillow unavailable in this environment; SVG fallback active")
+        from PIL import Image
+
+        path = og.write_home_card(11, og_dir)
+        img = Image.open(path)
+        assert img.size == (1200, 630)
+
+    def test_a_home_card_left_in_the_other_format_is_removed(self, og_dir: Path) -> None:
+        og_dir.mkdir(parents=True)
+        other = "svg" if og.card_extension() == "png" else "png"
+        (og_dir / f"home.{other}").write_text('<svg xmlns="#"/>')
+        og.write_home_card(11, og_dir)
+        assert not (og_dir / f"home.{other}").exists()
+        assert (og_dir / og.home_card_filename()).is_file()
+
+    def test_clearing_the_substance_cards_leaves_the_home_card(self, og_dir: Path) -> None:
+        og.write_home_card(3, og_dir)
+        og.write_og_cards(_three_substances(), og_dir)
+        og.clear_og_cards(_three_substances(), og_dir)
+        assert list(og_dir.iterdir()) == [og_dir / og.home_card_filename()]
+
+    def test_home_page_share_tags_are_absolute_and_point_at_the_home_card(self) -> None:
+        html = build.render_page([{"id": "lsd"}], {"lsd": []}, [], [], 0)
+        assert '<meta name="description" content="Altered States' in html
+        assert '<meta property="og:url" content="https://altered-states.pages.dev/">' in html
+        assert (
+            f'<meta property="og:image" content="https://altered-states.pages.dev/og/{og.home_card_filename()}">'
+            in html
+        )
+        assert '<meta property="og:image:width" content="1200">' in html
+        assert '<meta property="og:image:height" content="630">' in html
+        assert '<meta name="twitter:card" content="summary_large_image">' in html

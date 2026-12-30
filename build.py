@@ -43,7 +43,13 @@ from altered_states.error_tracking import breadcrumb, capture_exception, init_er
 from altered_states.feature_flags import flags  # noqa: E402
 from altered_states.log_utils import log_event, log_timed, trace_context  # noqa: E402
 from altered_states.metrics import REGISTRY, flush_metrics  # noqa: E402
-from altered_states.og import card_filename, clear_og_cards, write_og_cards  # noqa: E402
+from altered_states.og import (  # noqa: E402
+    card_filename,
+    clear_og_cards,
+    home_card_filename,
+    write_home_card,
+    write_og_cards,
+)
 
 JOURNALS_DIR = os.path.join(BASE, "experiments", "temporal-lab", "runtime", "journals")
 # Deliberate committed-artifact decision (scrutiny site-experience run 1):
@@ -2413,6 +2419,10 @@ def render_page(
         # The headline and counter tags state how many substances the page
         # ships; a hardcoded count went stale the moment the 11th was added.
         "__SUBSTANCE_COUNT__": str(len(persona_data)),
+        # The home page's share surface: absolute URLs, same rule as the
+        # per-substance pages (og:image is resolved against this base).
+        "__HOME_OG_URL__": f"{CANONICAL_BASE_URL}/",
+        "__HOME_OG_IMAGE__": f"{CANONICAL_BASE_URL}/og/{home_card_filename()}",
         **{f"__{key.upper()}__": value for key, value in sections.items()},
     }
     for placeholder, value in replacements.items():
@@ -2574,6 +2584,11 @@ def build() -> None:
                 og_cards: list[str] = write_og_cards(substances, OG_DIR)
             else:
                 og_cards = clear_og_cards(substances, OG_DIR)
+
+            # The home page's own card is not a substance card: it is written
+            # whatever the substance-pages flag says, because the home page
+            # advertises it (og:image) either way.
+            write_home_card(len(substances), OG_DIR)
 
             size = os.path.getsize(OUTPUT)
             log_timed(

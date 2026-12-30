@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Fixed
+- **The experiment wheel's Altered States card links to the real repository.**
+  `site/wheel/projects.json` pointed at `github.com/jjoosshhmbpm1/altered-states`
+  — a leftover handle from the machine that built it, and a 404. It now links
+  `github.com/behole/altered-states`.
 - **Error tracking scrubs what it sends.** `error_tracking.py` promised
   credential-shaped data redacted, and scrubbed only a breadcrumb's `data`:
   its message went out as written, and a captured exception's own text with
@@ -293,6 +297,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   And the compiled markdown's run header — which the site reads to tell
   captures apart — carried the default, whatever had answered.
 ### Added
+- **The home page has its own share preview.** `site/index.template.html`
+  carries a meta description and the Open Graph / Twitter tags the substance
+  pages already had, filled with absolute URLs from `build.CANONICAL_BASE_URL`
+  by `render_page`. A site-wide 1200x630 card, `site/og/home.png`, is rendered
+  by `altered_states.og.write_home_card` with the same renderer as the
+  per-substance cards (name, count-derived tagline, first sentence): a shared
+  home URL now unfurls with a card instead of plain text. The home card is
+  written whatever the `site.substance_pages` flag says; the per-substance
+  contract of `write_og_cards` is unchanged.
 - **Behavioural tests for the page's own JavaScript.** The template's inline
   script is what runs in the browser and had no build step or test.
   `tests/fixtures/site_script_runner.js` runs it — and the quiz's guess
@@ -337,6 +350,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   346,971 failed calls, about 3,000 a day for a week in November 2026 against
   a dead key and a dead endpoint.
 ### Security
+- **pip-audit ignores one unreachable Pillow advisory, with the reason
+  written down.** `GHSA-rr9w-vmjp-9cg9` (CVE-2026-137940) is an ImageMath
+  divide/modulo trap; Pillow 13.0.0 — the pinned release and the newest one —
+  is its `last_affected` and no fixed release exists yet, and the build only
+  uses Image.new / ImageDraw / ImageFont, never ImageMath. `make security`
+  and the CI security job pass `--ignore-vuln GHSA-rr9w-vmjp-9cg9` until a
+  fixed Pillow ships. Without it the required status check failed for every
+  pull request the moment the advisory was published.
 - **Every provider key is redacted by its name, and a bearer token is
   scrubbed whole.** `OPENCODE_API_KEY` joins the names `log_utils` treats as
   credentials — OpenCode documents no shape for its keys, so the name is the

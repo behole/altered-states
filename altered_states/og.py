@@ -44,6 +44,10 @@ except ImportError:  # pragma: no cover
 # substance-page template's og:image:width/height tags.
 CARD_SIZE = (1200, 630)
 
+# The site-wide card the home page advertises as its og:image. It sits in
+# site/og/ beside the substance cards under a name no substance slug owns.
+HOME_CARD_SLUG = "home"
+
 # Pillow >= 8.0 encodes identical pixels to identical PNG bytes with default
 # settings (compress_level, dictionary and metadata all stable), so no
 # deterministic-png shims are needed.
@@ -91,6 +95,32 @@ def card_extension() -> str:
 def card_filename(substance_id: str) -> str:
     """Card asset name for a substance slug, e.g. ``lsd.png``."""
     return f"{substance_id}.{card_extension()}"
+
+
+def home_card_filename() -> str:
+    """Card asset name for the site-wide home-page card, e.g. ``home.png``."""
+    return f"{HOME_CARD_SLUG}.{card_extension()}"
+
+
+def render_home_card(substance_count: int) -> bytes:
+    """Render the site-wide share card for the home URL in the active format.
+
+    Same 1200x630 renderer as the per-substance cards: the headline, tagline
+    and first sentence describe the project as a whole rather than one
+    substance. The count is the payload's own substance total (never a
+    hardcoded number — a new substance must not leave the card stale).
+    """
+    return render_card(
+        {
+            "id": HOME_CARD_SLUG,
+            "name": "Altered States",
+            "character": f"{substance_count} Voices, One Question",
+            "description": (
+                f"A set of AI skills that simulate the phenomenology of {substance_count} "
+                "mind-altering substances, grounded in peer-reviewed clinical research."
+            ),
+        }
+    )
 
 
 # ── PNG renderer (preferred) ─────────────────────────────────────────────────
@@ -316,3 +346,32 @@ def clear_og_cards(
     removed = _cleanup_cards(og, known_card_names(substances)) if og.is_dir() else 0
     log_event("build.og_cards", format="none", cards=0, stale_removed=removed, dir=str(og))
     return []
+
+
+def write_home_card(substance_count: int, og_dir: str | Path) -> str:
+    """(Re)write the site-wide home-page card under ``og_dir``.
+
+    Deliberately apart from :func:`write_og_cards`: that function's contract is
+    one card per substance, and its cleanup (:func:`known_card_names`) is
+    scoped to substance slugs, so a build with the substance-pages flag off
+    clears the per-substance cards and still leaves this one — the home page
+    references it whatever that flag says. A sibling card in the other format
+    is removed so a build in a different environment cannot leave a stale
+    ``home.png`` behind an og:image that now points at ``home.svg``.
+    """
+    og = Path(og_dir)
+    og.mkdir(parents=True, exist_ok=True)
+    filename = home_card_filename()
+    for extension in _CARD_EXTENSIONS:
+        sibling = og / f"{HOME_CARD_SLUG}.{extension}"
+        if sibling.name != filename and sibling.is_file():
+            sibling.unlink()
+    path = og / filename
+    path.write_bytes(render_home_card(substance_count))
+    log_event(
+        "build.og_home_card",
+        format=card_extension(),
+        path=str(path),
+        substances=substance_count,
+    )
+    return str(path)
