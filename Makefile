@@ -86,7 +86,9 @@ security: safety-lint
 	@$(UVX) uv venv $(AUDIT_VENV) --python 3.11 -q
 	@$(UVX) uv pip install --python $(AUDIT_VENV)/bin/python -q \
 		$(foreach lock,$(AUDIT_LOCKFILES),-r $(lock))
-	@$(PIP_AUDIT) --path $(AUDIT_VENV)/lib/python3.11/site-packages
+	@# GHSA-rr9w-vmjp-9cg9: unreachable Pillow ImageMath advisory, no fixed
+	@# release yet — ignored here for the same reason CI ignores it.
+	@$(PIP_AUDIT) --path $(AUDIT_VENV)/lib/python3.11/site-packages --ignore-vuln GHSA-rr9w-vmjp-9cg9
 	@rm -rf $(AUDIT_VENV)
 
 deps:

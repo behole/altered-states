@@ -350,6 +350,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   346,971 failed calls, about 3,000 a day for a week in November 2026 against
   a dead key and a dead endpoint.
 ### Security
+- **pip-audit ignores one unreachable Pillow advisory, with the reason
+  written down.** `GHSA-rr9w-vmjp-9cg9` (CVE-2026-137940) is an ImageMath
+  divide/modulo trap; Pillow 13.0.0 — the pinned release and the newest one —
+  is its `last_affected` and no fixed release exists yet, and the build only
+  uses Image.new / ImageDraw / ImageFont, never ImageMath. `make security`
+  and the CI security job pass `--ignore-vuln GHSA-rr9w-vmjp-9cg9` until a
+  fixed Pillow ships. Without it the required status check failed for every
+  pull request the moment the advisory was published.
 - **Every provider key is redacted by its name, and a bearer token is
   scrubbed whole.** `OPENCODE_API_KEY` joins the names `log_utils` treats as
   credentials — OpenCode documents no shape for its keys, so the name is the
