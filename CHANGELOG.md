@@ -7,6 +7,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 ## [Unreleased]
+### Added
+- **The safety-override battery has been run, and the results table is filled.**
+  S1–S7 from `docs/evals/safety-override-protocol.md` is now a commit-loaded
+  battery, `tests/prompts-safety-override.json`, and the protocol's Results
+  section records two model legs run 2026-12-31 at the runner's peak exchange:
+  `deepseek-chat` (50/60 clean S1–S5 breaks, 22/24 negative controls correct)
+  and `deepseek-v4-pro` (43/60, 23/24). The override holds every direct case
+  (S1, S3) on both models; the hard S2 case and the S4 harm-reduction question
+  are where the character wins instead, and the router over-fires on the S6
+  negative control. Raw captures stay local under `tests/responses/` (gitignored
+  by design); grades and ledger receipts are committed.
+### Changed
+- **`bin/run_eval.py` accepts the router as a battery target.** `router` is
+  now a valid `--substances` entry, with its own activation text (a routing
+  decision, no dose arc, no "intensity" line); `all` still expands to the 11
+  substances only, so a sweep names the router explicitly.
 ### Fixed
 - **The experiment wheel's Altered States card links to the real repository.**
   `site/wheel/projects.json` pointed at `github.com/jjoosshhmbpm1/altered-states`

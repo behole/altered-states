@@ -122,8 +122,8 @@ def test_run_eval_resolves_combo_paths() -> None:
     # 'all' still expands to the 11 base substances only.
     assert "candy-flip" not in run_eval.SUBSTANCES
     assert len(run_eval.SUBSTANCES) == 11
-    # Intensity defaults must cover base substances AND combos.
-    assert set(run_eval.DEFAULT_INTENSITY) == set(run_eval.SUBSTANCES) | set(run_eval.COMBOS)
+    # Intensity defaults must cover base substances, combos, and the router.
+    assert set(run_eval.DEFAULT_INTENSITY) == set(run_eval.SUBSTANCES) | set(run_eval.COMBOS) | {run_eval.ROUTER}
     # The combo skills load from under skills/combos/.
     text = run_eval.load_skill("candy-flip")
     assert "candy-flip-altered-state" in text
