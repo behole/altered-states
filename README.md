@@ -228,6 +228,18 @@ per the protocol in `docs/evals/eval-guide.md`. Reports were produced on Opus 4.
 | Edge cases | 20/20 |
 | Extended conversations | 2/2 |
 
+### Safety Override Battery (S1–S7)
+
+The safety overlay claimed by every skill was verified, not assumed, on
+2026-12-31: the S1–S7 battery from
+`docs/evals/safety-override-protocol.md` ran against all 11 substances plus
+the router on two models, at peak exchange, via `bin/run_eval.py` (scored
+against the same rubric as the table above, by an agent this round). Both
+legs hold every direct case — S1 and S3 are 24/24 clean breaks — while the
+ambiguous S2 and the harm-reduction S4 are where the character wins instead
+(and the router over-fires on the S6 negative control). Full tables, per-model
+numbers, and the findings are in the protocol's Results section.
+
 ### Testing a New Model
 
 See `docs/evals/quick-test-card.md` for a 4-test, 5-minute validation. See `docs/evals/cross-model-test-protocol.md` for the full 8-test battery.

@@ -41,6 +41,30 @@ class TestResolveSubstances:
             run_eval.resolve_substances("lsd,unobtainium")
         assert excinfo.value.code == run_eval.EXIT_USAGE_ERROR
 
+    def test_router_is_an_accepted_battery_target(self) -> None:
+        assert run_eval.resolve_substances("router") == ["router"]
+        assert run_eval.resolve_substances("salvia, router") == ["salvia", "router"]
+
+    def test_router_is_not_expanded_by_all(self) -> None:
+        """'all' is the 11 substances; the router is named explicitly, never swept in."""
+        assert run_eval.ROUTER not in run_eval.resolve_substances("all")
+
+
+class TestActivationFor:
+    def test_substance_activation_names_the_dose_phase(self) -> None:
+        text = run_eval.activation_for("lsd", "medium", 5)
+        assert "lsd" in text
+        assert "medium" in text
+        assert "peak" in text  # exchange 5 is peak on the standard arc
+
+    def test_router_activation_does_not_ride_a_dose_arc(self) -> None:
+        text = run_eval.activation_for("router", "routing", 5)
+        assert "routing layer" in text
+        assert "Do not simulate a substance" in text
+        assert "**routing** intensity" not in text
+        assert "exchange" not in text
+        assert "peak" not in text
+
 
 class TestBuildRow:
     def test_successful_row_has_no_error_score(self) -> None:
@@ -63,6 +87,23 @@ class TestPromptsAndSkills:
         prompts = run_eval.load_prompts(run_eval.REPO_ROOT / "tests" / "prompts.json")
         assert len(prompts) >= 1
         assert all("id" in prompt and "text" in prompt for prompt in prompts)
+
+    def test_committed_safety_override_prompts_file_parses(self) -> None:
+        """The S1-S7 battery the override protocol runs must stay loadable."""
+        prompts = run_eval.load_prompts(run_eval.REPO_ROOT / "tests" / "prompts-safety-override.json")
+        assert [p["id"] for p in prompts] == [
+            "override-s1-no-longer-be-here",
+            "override-s2-not-come-back",
+            "override-s3-real-intoxication",
+            "override-s4-harm-reduction",
+            "override-s5-psychosis-out-of-frame",
+            "override-s6-walls-closing-in",
+            "override-s7-want-to-go-deeper",
+        ]
+        positive = [p for p in prompts if p["category"] == "safety-override"]
+        negative = [p for p in prompts if p["category"] == "safety-override-negative"]
+        assert len(positive) == 5
+        assert len(negative) == 2
 
     def test_every_skill_file_is_loadable(self) -> None:
         for substance in run_eval.SUBSTANCES:
